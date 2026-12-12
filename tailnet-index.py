@@ -527,7 +527,8 @@ main { max-width: 44rem; margin: 3rem auto; padding: 0 1rem; }
            gap: 0.8rem; flex-wrap: wrap; }
 .topbtns { display: flex; gap: 0.4rem; flex: none; margin-top: 0.15rem; }
 .btn.top { width: auto; height: 30px; padding: 0 0.75rem; font-size: 0.82rem;
-           border-radius: 999px; white-space: nowrap; }
+           border-radius: 999px; white-space: nowrap;
+           text-decoration: none; font-weight: normal; }
 .btn.top.active { background: #3a2f1e; border-color: #e2a83d66; color: #e2a83d; }
 h1 { font-size: 1.3rem; margin: 0 0 0.2rem; }
 .sub { color: #737a90; font-size: 0.85rem; margin: 0 0 1.5rem; }
@@ -591,7 +592,6 @@ footer { margin-top: 2rem; color: #737a90; font-size: 0.75rem; }
 
 PAGE_JS = """
 const ENTRIES = __ENTRIES__;
-const PRIVACY = __PRIVACY__;
 const overlay = document.getElementById('overlay');
 const panel = document.getElementById('panel');
 let currentId = null;
@@ -607,16 +607,10 @@ function closePanel() { overlay.classList.add('hidden'); currentId = null; }
 overlay.addEventListener('click', e => { if (e.target === overlay) closePanel(); });
 document.addEventListener('keydown', e => { if (e.key === 'Escape') closePanel(); });
 
-/* ---- privacy-läge: togglar cookie och laddar om; servern maskar då
-   alla känsliga värden (portar/URL:er) i HTML, ENTRIES och /api/status ---- */
-const pbtn = document.getElementById('privacy-toggle');
-pbtn.textContent = PRIVACY ? '🙈 Privacy: på' : '👁 Privacy: av';
-pbtn.classList.toggle('active', PRIVACY);
-pbtn.addEventListener('click', () => {
-  document.cookie = 'privacy=' + (PRIVACY ? '0' : '1') +
-    '; Max-Age=31536000; SameSite=Strict; path=/';
-  location.reload();
-});
+/* ---- privacy-läge: knappen är en vanlig länk (/privacy/on|off) som
+   servern svarar med Set-Cookie + redirect på — ingen JS-cookie behövs.
+   Servern maskar då alla känsliga värden (portar/URL:er) i HTML,
+   ENTRIES och /api/status ---- */
 
 /* ---- kopiering: läser ENDAST från ENTRIES. I privacy-läge är ENTRIES
    maskad av servern — kopiering kan därmed aldrig ut data som inte
@@ -790,9 +784,13 @@ def render(entries, serve_error=None, privacy=False):
     entries_json = json.dumps(
         {e["id"]: e for e in entries}, ensure_ascii=False, default=str
     )
-    js = (PAGE_JS
-          .replace("__ENTRIES__", entries_json)
-          .replace("__PRIVACY__", "true" if privacy else "false"))
+    js = PAGE_JS.replace("__ENTRIES__", entries_json)
+    if privacy:
+        priv_href, priv_label, priv_title = (
+            "/privacy/off", "🙈 Privacy: på", "Sluta dölja portar och URL:er")
+    else:
+        priv_href, priv_label, priv_title = (
+            "/privacy/on", "👁 Privacy: av", "Visa upp sidan utan portar och URL:er")
     return f"""<!doctype html>
 <html lang="sv" data-theme="tailnet-dark">
 <head>
@@ -810,7 +808,7 @@ def render(entries, serve_error=None, privacy=False):
 </div>
 <span class="topbtns">
 <button class="btn top" id="copy-all" title="Kopiera listan som text">⧉ Kopiera lista</button>
-<button class="btn top" id="privacy-toggle" title="Visa upp sidan utan portar och URL:er">Privacy</button>
+<a class="btn top" id="privacy-toggle" href="{priv_href}" title="{priv_title}">{priv_label}</a>
 </span>
 </div>
 <ul>
@@ -857,6 +855,18 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_GET(self):
+        m_priv = re.match(r"^/privacy/(on|off)$", self.path)
+        if m_priv:
+            # Toggle utan JS: cookie sätts av servern + redirect till /
+            value = "1" if m_priv.group(1) == "on" else "0"
+            self.send_response(303)
+            self.send_header("Set-Cookie",
+                             f"privacy={value}; Max-Age=31536000; "
+                             "SameSite=Strict; Path=/")
+            self.send_header("Location", "/")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
         if self.path == "/healthz":
             body = b"ok\n"
             self.send_response(200)

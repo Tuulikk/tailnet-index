@@ -41,9 +41,11 @@ visar om de lever och låter dig starta dem som är nere.
   stopp-kommandon, projektmapp och notiser. Knappen **"⧉ Kopiera
   lista"** kopierar hela listan som text och **"Kopiera info"** i
   `(i)`-overlayt kopierar den posten.
-- **Privacy-läge**: knappen "Privacy" togglar en cookie och laddar om —
-  servern maskar då portar och URL:er överallt: i listan (namnen blir
-  oklickbara), i `(i)`-overlayn (känsliga värden → `•••`), i den
+- **Privacy-läge**: knappen "Privacy" är en länk (`/privacy/on|off`) som
+  servern svarar med `Set-Cookie` + redirect på — ingen JS-cookie behövs
+  (JS-cookies kan vägra på `<device>.ts.net`-domäner). Servern maskar då
+  portar och URL:er överallt: i listan (namnen blir oklickbara), i
+  `(i)`-overlayn (känsliga värden → `•••`), i den
   inbäddade JSON:en och i `/api/status`. Kopieringsknapparna läser samma
   maskade data, så de kan aldrig kopiera något som inte renderas.
   Regeln: maska värden som innehåller en port (`:9300` eller
