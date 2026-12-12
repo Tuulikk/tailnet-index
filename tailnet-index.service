@@ -1,0 +1,14 @@
+[Unit]
+Description=Tailnet-index - rotsidan for tailnets exponerade projekt
+After=network-online.target
+StartLimitIntervalSec=120
+StartLimitBurst=3
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 /mnt/secret-stash2/Drive/dev/Gnaw-Software/tailnet-index/tailnet-index.py 4430
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=default.target
