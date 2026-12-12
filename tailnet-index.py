@@ -20,12 +20,14 @@ Principer:
   "(i)" -knappen visar hur projektet är serverat.
 - Stdlib bara; bindar 127.0.0.1 (tailscale serve proxyar).
 """
+import getpass
 import html
 import http.client
 import json
 import os
 import re
 import signal
+import shutil
 import ssl
 import subprocess
 import sys
@@ -33,7 +35,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from time import strftime
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
 
 HOST = "pika-miss-and-love-you.ilish-pollux.ts.net"
 LOCAL_PORT = 4430
@@ -177,6 +179,7 @@ DIRECT = {
         "desc": "Serveradministration i webbläsaren (inloggning med systemkonto)",
         "port": 9090,
         "scheme": "https",
+        "no_log": True,  # system-unit — journalctl --user hittar den inte
         "note": "Systemenhet (cockpit.socket, kräver root) — socket-"
                 "aktiverad och enabled vid boot, så ingen start/stopp-"
                 "knapp här. Styrs i så fall från terminalen: "
@@ -408,6 +411,8 @@ def _add_controls(entry, conf, port):
         if entry.get("info_url_source"):
             info.append(("URL-källa",
                          f"läs live: {entry['info_url_source']}"))
+    entry["has_log"] = (bool(conf.get("unit") or conf.get("start"))
+                        and not conf.get("no_log"))
     entry["info"] = info
     entry["controls"] = {
         "unit": conf.get("unit"),
@@ -439,6 +444,130 @@ def pid_on_port(port):
 def run_checked(argv, timeout=60):
     out = subprocess.run(argv, capture_output=True, text=True, timeout=timeout)
     return out.returncode == 0, (out.stdout + out.stderr).strip()[:400]
+
+
+def _sh(argv, timeout=15):
+    """Kör kommando, returnera (returncode, samlad utdata)."""
+    out = subprocess.run(argv, capture_output=True, text=True, timeout=timeout)
+    return out.returncode, (out.stdout + out.stderr).strip()
+
+
+def setup_checks():
+    """Självdiagnos av setup-kraven: tillstånd + vad avvikelsen betyder +
+    (där det går på user-nivå) en fix med exakt kommando synligt."""
+    checks = []
+    user = getpass.getuser()
+
+    code, out = _sh(["tailscale", "serve", "status", "--json"])
+    if code != 0:
+        checks.append({"id": "cli", "label": "tailscale CLI", "state": "fail",
+                       "detail": "svarar inte (" + out[:160] + ") — panelen "
+                                 "kan inte se vilka tjänster som är "
+                                 "exponerade", "fix": None})
+        live, web = [], {}
+    else:
+        data = json.loads(out)
+        tcp = data.get("TCP", {})
+        web = data.get("Web", {})
+        live = [int(p) for p in tcp if tcp[p].get("HTTPS")]
+        checks.append({"id": "cli", "label": "tailscale CLI", "state": "ok",
+                       "detail": "svarar", "fix": None})
+
+    root = (web.get(f"{HOST}:443", {}).get("Handlers", {})
+            .get("/", {}).get("Proxy"))
+    if root == f"http://127.0.0.1:{LOCAL_PORT}":
+        checks.append({"id": "serve-root", "label": "Serve-post för roten (443)",
+                       "state": "ok",
+                       "detail": f"roten proxyar till 127.0.0.1:{LOCAL_PORT} "
+                                 "— panelen når via ts.net-adressen",
+                       "fix": None})
+    else:
+        checks.append({"id": "serve-root", "label": "Serve-post för roten (443)",
+                       "state": "fail",
+                       "detail": "saknas — panelen går bara att nå direkt på "
+                                 "127.0.0.1:4430, inte via tailnet-domänen",
+                       "fix": {"label": "Skapa serve-post",
+                               "port": LOCAL_PORT,
+                               "cmd": f"tailscale serve --bg --https=443 "
+                                      f"http://127.0.0.1:{LOCAL_PORT}"}})
+
+    for cid, what, good in (("unit-active", "is-active", "active"),
+                            ("unit-enabled", "is-enabled", "enabled")):
+        code, out = _sh([SYSTEMCTL, "--user", what, "tailnet-index"])
+        ok = out.strip() == good
+        checks.append({"id": cid,
+                       "label": f"systemd user-unit ({what.split('-')[1]})",
+                       "state": "ok" if ok else "fail",
+                       "detail": out.strip() or "saknas",
+                       "fix": None if ok else
+                              {"label": "Installera + aktivera",
+                               "cmd": "kopiera unit → ~/.config/systemd/user/"
+                                      " + daemon-reload + enable --now"}})
+
+    code, out = _sh(["loginctl", "show-user", user, "--property=Linger"])
+    linger = "Linger=yes" in out
+    checks.append({"id": "linger", "label": "Linger (start vid boot)",
+                   "state": "ok" if linger else "fail",
+                   "detail": ("på — user-tjänsterna (panelen och övriga) "
+                              "startar vid boot") if linger else
+                             ("av — user-tjänsterna startar först vid "
+                              "inloggning"),
+                   "fix": None if linger else
+                          {"label": "Aktivera linger",
+                           "cmd": f"loginctl enable-linger {user}"}})
+
+    os.makedirs(LOG_DIR, exist_ok=True)
+    if os.access(LOG_DIR, os.W_OK):
+        checks.append({"id": "logdir", "label": "Loggkatalog", "state": "ok",
+                       "detail": LOG_DIR + " skrivbar", "fix": None})
+    else:
+        checks.append({"id": "logdir", "label": "Loggkatalog", "state": "fail",
+                       "detail": LOG_DIR + " ej skrivbar — panelstartade "
+                                 "tjänster loggar ingenstans", "fix": None})
+
+    # Registret mot serve-posterna: loopback-tjänster SKA vara serve:ade,
+    # direkt-bindna FÅR inte vara det (bindningskrock, EADDRINUSE).
+    for pid, conf in REGISTRY.items():
+        if int(pid) in live:
+            continue
+        checks.append({"id": f"serve-add-{pid}",
+                       "label": f"{conf['name']} (:{pid}) — serve-post",
+                       "state": "warn",
+                       "detail": "loopback-tjänst utan serve-post — syns "
+                                 "med röd punkt i panelen men når inte "
+                                 "via ts.net",
+                       "fix": {"label": "Skapa serve-post",
+                               "port": int(pid),
+                               "cmd": f"tailscale serve --bg --https={pid} "
+                                      f"http://127.0.0.1:{pid}"}})
+    for conf in DIRECT.values():
+        port = conf.get("port")
+        if port and port in live:
+            checks.append({"id": f"serve-off-{port}",
+                           "label": f"{conf['name']} (:{port}) — DIRECT-tjänst",
+                           "state": "warn",
+                           "detail": "har serve-post på samma port — nästa "
+                                     "start av tjänsten krockar (EADDRINUSE)",
+                           "fix": {"label": "Stäng av serve-post",
+                                   "port": port,
+                                   "cmd": f"tailscale serve --https={port} "
+                                          "off"}})
+    return checks
+
+
+def read_log(entry, n=40):
+    """Sista N loggrader för en post: journal för systemd-units,
+    loggfil för panelstartade tjänster."""
+    unit = (entry.get("controls") or {}).get("unit")
+    if unit:
+        code, out = _sh(["/usr/bin/journalctl", "--user", "-u", unit,
+                         "-n", str(n), "--no-pager"])
+        return out or "(journalen gav ingen utdata)"
+    path = os.path.join(LOG_DIR, f"{entry['id']}.log")
+    if os.path.exists(path):
+        with open(path, errors="replace") as f:
+            return "".join(f.readlines()[-n:])
+    return "(ingen loggfil hittad — starta tjänsten från panelen så skapas den)"
 
 
 def spawn_detached(argv, cwd=None, log_name=None):
@@ -625,6 +754,12 @@ footer { margin-top: 2rem; color: #737a90; font-size: 0.75rem; }
 .mode-row.current { border-color: #3fbf6f66; }
 .mode-label { display: block; font-weight: 600; color: #5b9dd9; }
 .mode-desc { display: block; font-size: 0.82rem; color: #9aa0b2; margin-top: 0.15rem; }
+.logpre { background: #0d0f14; border: 1px solid #2b3040; border-radius: 8px;
+          padding: 0.6rem 0.8rem; margin-top: 0.6rem; overflow: auto;
+          max-height: 50vh; white-space: pre-wrap; word-break: break-all;
+          font: 12px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace;
+          color: #c6cad8; }
+.fixmsg { font-size: 0.75rem; color: #9aa0b2; max-width: 11rem; }
 """
 
 PAGE_JS = """
@@ -782,12 +917,35 @@ function infoPanel(id) {
     ${e.note ? `<div class="note">${esc(e.note)}</div>` : ''}
     ${(e.info || []).some(([k, v]) => /dol[dt]/.test(String(v))) ?
       `<div class="note">Känsliga detaljer är dolda (privacy) — växla till riktig visning för att se dem.</div>` : ''}
-    <div class="actions"><button class="abtn" data-copyinfo>Kopiera info</button></div>
+    <div class="actions">
+      ${e.has_log ? '<button class="abtn" data-log>Visa logg</button>' : ''}
+      <button class="abtn" data-copyinfo>Kopiera info</button>
+    </div>
   `);
   panel.querySelectorAll('[data-close]').forEach(b =>
     b.addEventListener('click', closePanel));
   panel.querySelectorAll('[data-copyinfo]').forEach(b =>
     b.addEventListener('click', () => copyText(infoText(e), b)));
+  panel.querySelectorAll('[data-log]').forEach(b =>
+    b.addEventListener('click', () => showLog(id, b)));
+}
+
+async function showLog(id, btn) {
+  btn.disabled = true;
+  try {
+    const r = await fetch('/api/log?id=' + encodeURIComponent(id));
+    const d = await r.json();
+    if (d.ok) {
+      openPanel(`
+        <button class="close abtn" data-infoback>Tillbaka</button>
+        <h2>${esc(entry(id).name)} — logg</h2>
+        <pre class="logpre">${esc(d.lines)}</pre>
+      `);
+      panel.querySelectorAll('[data-infoback]').forEach(b =>
+        b.addEventListener('click', () => infoPanel(id)));
+    }
+  } catch (e) {}
+  btn.disabled = false;
 }
 
 document.querySelectorAll('li[data-id]').forEach(li => {
@@ -921,7 +1079,7 @@ def render(entries, serve_error=None, mode="real"):
     footer_html = {
         "real": f'tailnet-index · portlistan läses live från '
                 f'<code>tailscale serve status</code> · status probas mot '
-                f"varje tjänst · {stamp}",
+                f'varje tjänst · <a href="/setup">setup &amp; diagnos</a> · {stamp}',
         "privacy": f"tailnet-index · listan är live, statusen uppdateras "
                    f"automatiskt · {stamp}",
         "example1": f"tailnet-index · exempelvisning — namnen är påhittade · {stamp}",
@@ -970,6 +1128,86 @@ def render(entries, serve_error=None, mode="real"):
 <script>{js}</script>
 </body>
 </html>"""
+
+
+# ------------------------------------------------- setup & diagnos
+
+SETUP_JS = """
+document.querySelectorAll('[data-fix]').forEach(b => b.addEventListener('click', async () => {
+  b.disabled = true;
+  const msg = b.closest('li').querySelector('.fixmsg');
+  msg.textContent = 'Kör …';
+  try {
+    const r = await fetch('/api/setup/fix', {method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({check: b.dataset.fix,
+                            port: b.dataset.port ? Number(b.dataset.port) : undefined})});
+    const d = await r.json();
+    msg.textContent = (d.ok ? '✓ ' : '✗ ') + d.detail;
+    if (d.ok) setTimeout(() => location.reload(), 1500);
+  } catch (e) { msg.textContent = 'Fel: ' + e; }
+  b.disabled = false;
+}));
+"""
+
+
+def render_setup(checks):
+    """Setup-sida: diagnosrader (dot + label + betydelse) + fixknappar
+    med exakt kommando synligt i titeln — systemet visar sitt arbete."""
+    dotmap = {"ok": "up", "warn": "unknown", "fail": "down"}
+    rows = []
+    for c in checks:
+        fix = ""
+        if c.get("fix"):
+            port_attr = (f' data-port="{c["fix"]["port"]}"'
+                         if c["fix"].get("port") else "")
+            cmd_title = html.escape(c["fix"].get("cmd", ""))
+            fix = (f'<span class="buttons">'
+                   f'<button class="btn top" data-fix="{c["id"]}"{port_attr} '
+                   f'title="Kör: {cmd_title}">'
+                   f'{html.escape(c["fix"]["label"])}</button>'
+                   f'<span class="fixmsg"></span></span>')
+        rows.append(
+            f'<li class="{"" if c["state"] == "ok" else "unknown"}">'
+            f'<span class="dot {dotmap[c["state"]]}" title="{c["state"]}"></span>'
+            f'<span class="body"><span class="name-row">'
+            f'<span class="name">{html.escape(c["label"])}</span></span>'
+            f"<p>{html.escape(c['detail'])}</p></span>"
+            f"{fix}</li>"
+        )
+    stamp = strftime("%Y-%m-%d %H:%M")
+    return f"""<!doctype html>
+<html lang="sv" data-theme="tailnet-dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Setup &amp; diagnos — Tailnet</title>
+<style>{PAGE_CSS}</style>
+</head>
+<body>
+<main>
+<h1>Setup &amp; diagnos</h1>
+<p class="sub">Självdiagnos av det panelen behöver: CLI, serve-poster, unit, linger, loggkatalog. Fix-knapparna kör endast user-nivå-kommandon — kommandot syns när du håll musen över knappen.</p>
+<ul>
+{''.join(rows)}
+</ul>
+<p><a href="/">← Tillbaka till panelen</a></p>
+<footer>tailnet-index · setup &amp; diagnos · {stamp}</footer>
+</main>
+<script>{SETUP_JS}</script>
+</body>
+</html>"""
+
+
+def render_notice(text):
+    return f"""<!doctype html>
+<html lang="sv"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tailnet</title><style>{PAGE_CSS}</style></head>
+<body><main>
+<div class="banner">{html.escape(text)}</div>
+<p><a href="/mode/real">Växla till riktig visning</a> · <a href="/">← Tillbaka till panelen</a></p>
+</main></body></html>"""
 
 
 # cache för prober (sidan + /api/status delar 5 s)
@@ -1029,6 +1267,21 @@ class Handler(BaseHTTPRequestHandler):
         if m_mode and m_mode.group(1) in VALID_MODES:
             self._set_mode(m_mode.group(1))
             return
+        if self.path == "/setup":
+            # Setup-vyn innehåller maskinens insida — bara i riktig visning
+            mode = self.view_mode()
+            if mode != "real":
+                body = render_notice(
+                    "Setup & diagnos finns bara i riktig visning.").encode()
+            else:
+                body = render_setup(setup_checks()).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Cache-Control", "no-cache")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
         if self.path == "/healthz":
             body = b"ok\n"
             self.send_response(200)
@@ -1048,6 +1301,25 @@ class Handler(BaseHTTPRequestHandler):
                 for e in view
             }})
             return
+        if self.path.startswith("/api/log"):
+            # Loggar kan innehålla känligt — bara i riktig visning
+            if self.view_mode() != "real":
+                self._json({"ok": False, "lines": "",
+                            "detail": "loggar visas bara i riktig visning"},
+                           code=403)
+                return
+            qs = parse_qs(urlparse(self.path).query)
+            entry_id = (qs.get("id") or [""])[0]
+            entries, _ = cached_entries()
+            entry = next((e for e in entries
+                          if e["id"] == entry_id and e.get("has_log")), None)
+            if entry is None:
+                self._json({"ok": False, "lines": "",
+                            "detail": "okänd post eller ingen loggkälla"},
+                           code=404)
+                return
+            self._json({"ok": True, "lines": read_log(entry)})
+            return
         if self.path not in ("/", "/index.html"):
             self.send_response(404)
             self.end_headers()
@@ -1063,7 +1335,69 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def _handle_fix(self):
+        """Fix-knappar på setup-sidan: endast user-nivå, endast riktig
+        visning, kommandona hårdkodade per check-id (aldrig från anropet)."""
+        origin = self.headers.get("Origin", "")
+        if origin not in {f"https://{HOST}",
+                          f"http://127.0.0.1:{LOCAL_PORT}",
+                          f"http://localhost:{LOCAL_PORT}"}:
+            self._json({"ok": False, "detail": "origin ej tillåten"}, code=403)
+            return
+        if self.view_mode() != "real":
+            self._json({"ok": False,
+                        "detail": "fixar kräver riktig visning"}, code=403)
+            return
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+            req = json.loads(self.rfile.read(length) or b"{}")
+        except Exception as e:
+            self._json({"ok": False, "detail": f"felaktig begäran: {e}"},
+                       code=400)
+            return
+        check, port = req.get("check"), req.get("port")
+        try:
+            if check == "linger":
+                ok, detail = run_checked(["loginctl", "enable-linger",
+                                          getpass.getuser()])
+                detail = detail or "linger aktiverad"
+            elif check == "serve-root":
+                ok, detail = run_checked(["tailscale", "serve", "--bg",
+                                          "--https=443",
+                                          f"http://127.0.0.1:{LOCAL_PORT}"])
+                detail = detail or "serve-post för roten skapad"
+            elif check == "serve-add" and port:
+                ok, detail = run_checked(["tailscale", "serve", "--bg",
+                                          f"--https={port}",
+                                          f"http://127.0.0.1:{port}"])
+                detail = detail or f"serve-post för :{port} skapad"
+            elif check == "serve-off" and port:
+                ok, detail = run_checked(["tailscale", "serve",
+                                          f"--https={port}", "off"])
+                detail = detail or f"serve-post :{port} avstängd"
+            elif check == "unit-enable":
+                dest_dir = os.path.expanduser("~/.config/systemd/user")
+                dest = os.path.join(dest_dir, "tailnet-index.service")
+                src = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                   "tailnet-index.service")
+                note = ""
+                if os.path.exists(src) and not os.path.exists(dest):
+                    os.makedirs(dest_dir, exist_ok=True)
+                    shutil.copy2(src, dest)
+                    note = "unit kopierad + "
+                run_checked([SYSTEMCTL, "--user", "daemon-reload"])
+                ok, out = run_checked([SYSTEMCTL, "--user", "enable", "--now",
+                                       "tailnet-index.service"])
+                detail = note + ("unit aktiverad" if ok else out)
+            else:
+                ok, detail = False, "okänd fix"
+        except Exception as e:
+            ok, detail = False, str(e)[:300]
+        self._json({"ok": ok, "detail": detail[:400]})
+
     def do_POST(self):
+        if self.path == "/api/setup/fix":
+            return self._handle_fix()
         if self.path != "/api/action":
             self.send_response(404)
             self.end_headers()

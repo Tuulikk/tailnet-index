@@ -12,6 +12,16 @@ Roten på tailnet-domänen ska vara ett index, inte någon enskild apps —
 varje projekt når via sin egen port, och sidan på roten pekar ut dem,
 visar om de lever och låter dig starta dem som är nere.
 
+## Första setup (runbook)
+
+1. **Unit:** `cp tailnet-index.service ~/.config/systemd/user/ && systemctl --user daemon-reload && systemctl --user enable --now tailnet-index`
+2. **Boot-start:** `loginctl enable-linger $USER` — utan linger startar user-tjänster först vid inloggning
+3. **Root-proxy:** `tailscale serve --bg --https=443 http://127.0.0.1:4430`
+4. **Kontroll:** öppna `https://<host>.ts.net/setup` — alla rader gröna = klart
+
+Steg 1–3 kan även göras via setup-sidans fix-knappar (user-nivå-kommandon;
+kommandot syns när musen vilar på knappen).
+
 ## Hur det fungerar
 
 - **Serve-poster** listas live från `tailscale serve status --json` vid
@@ -60,12 +70,38 @@ visar om de lever och låter dig starta dem som är nere.
   aldrig kopiera något som inte renderas. Gamla `/privacy/on|off`-
   länkar mappas på nya läget. Lägesdatan byggs av `apply_view()` —
   samma funktion för sida, `/api/status` och urklipp.
+- **Setup & diagnos** (`/setup`, endast riktig visning): självdiagnos av
+  CLI, serve-root, unit (active/enabled), linger, loggkatalog — plus per-
+  tjänst-kontroll att loopback-tjänster har serve-post och DIRECT-tjänster
+  *inte* har (EADDRINUSE-varning). Varje rad visar tillstånd + vad
+  avvikelsen betyder; fix-knappar kör bara user-nivå-kommandon som är
+  hårdkodade per check-id och synliga i knapptiteln.
+- **Loggvy:** "Visa logg" i `(i)`-overlayn — systemd-units via
+  `journalctl --user -u <unit>`, panelstartade tjänster via sin fil i
+  `LOG_DIR`. Endast riktig visning (loggar kan innehålla känligt).
 - **Två kolumner** på skärmar ≥ 56 rem (`@media`-fråga; enkolumns nedan).
 - CLI-vägen: ny loopback-tjänst = `tailscale serve --bg --https=<port>
   http://127.0.0.1:<port>` + port i `REGISTRY` +
   `systemctl --user restart tailnet-index`. Ny direkt-tjänst = post i
   `DIRECT`. Portlistan lever i live — omstart behövs bara när registret
   ändras.
+
+## Vägkart (tänkt, ej byggt): upptäck & adoptera
+
+Panelen ska kunna upptäcka lyssnare utanför registret (`ss`-scan med
+fingerprinting) och föreslå adoption — men enligt trappstegsmodellen,
+där varje steg förtjänar nästa:
+
+| Trappa | Innehåll | Skrivningar |
+|---|---|---|
+| 0 | "Okänd tjänst" för okända serve-portar | inga (live) |
+| 1 | Upptäcktsvy: lyssnare utanför panelen med bevis (process, port, HTTP-avtryck) + "kopiera registry-rad" | **noll** |
+| 2 | Adoptera → `registry.json` (REGISTRY ur koden), med diff + backup + ångra | reversibla |
+| 3 | Exponera via serve från vyn | egna, explicita steg |
+
+Principer: källmärkning (mätt/registrerat/gissat — gissningar visas
+aldrig bland fakta), föreslå aldrig besluta, reversibelt eller inte
+alls, guidande = vad → varför → konsekvens → kommando.
 
 ## Drift
 
