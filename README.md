@@ -76,6 +76,14 @@ kommandot syns när musen vilar på knappen).
   *inte* har (EADDRINUSE-varning). Varje rad visar tillstånd + vad
   avvikelsen betyder; fix-knappar kör bara user-nivå-kommandon som är
   hårdkodade per check-id och synliga i knapptiteln.
+- **Agentkontext** (setup-sidan + `GET /api/context`, endast riktig
+  visning): ett kuraterat markdown-kort med tjänstetabell (port, nås
+  via, status, start/stopp-kommandon, loggkälla), konventioner
+  (serve-vs-direkt-regeln), nere-just-nu och setup-läge — tänkt att
+  klistras in i en agent i stället för att ge hela panelkoden eller
+  saxade bitar. Innehåller struktur och kommandon, aldrig hemligheter;
+  renderas synligt i ett vikbart block så människan ser exakt vad som
+  delas.
 - **Loggvy:** "Visa logg" i `(i)`-overlayn — systemd-units via
   `journalctl --user -u <unit>`, panelstartade tjänster via sin fil i
   `LOG_DIR`. Endast riktig visning (loggar kan innehålla känligt).

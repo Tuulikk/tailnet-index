@@ -555,6 +555,77 @@ def setup_checks():
     return checks
 
 
+def build_agent_context(entries, checks):
+    """Agentkontext: en kuraterad sammanfattning av vad en agent behöver
+    veta om panelen och tjänsterna — struktur och kommandon, aldrig
+    hemligheter. Renderas synligt på setup-sidan (människan ser vad som
+    delas) och serveras som markdown på /api/context."""
+    stamp = strftime("%Y-%m-%d %H:%M")
+    ok = sum(1 for c in checks if c["state"] == "ok")
+    problem = [c for c in checks if c["state"] != "ok"]
+    lines = [
+        "# Tailnet-panel — agentkontext",
+        f"Genererad: {stamp} · källa: tailnet-index (livestatus, inte "
+        "cachade gissningar)",
+        f"Maskin: {HOST} (tailnet-only; trafiken krypteras av WireGuard)",
+        "Panel: tailnet-index.service (user-unit, port 4430, exponerad på "
+        "roten via serve) · kod: tailnet-index.py i panel-repot",
+        "",
+        "## Konventioner",
+        "- Loopback-tjänst → exponeras via `tailscale serve --bg "
+        "--https=<port> http://127.0.0.1:<port>`",
+        "- Tjänst som binder 0.0.0.0 → nås direkt på tailnet-IP; en "
+        "serve-post på samma port ger EADDRINUSE i tjänsten",
+        '- Start/stopp via panelens API kräver visningsläget "riktig"; '
+        "kommandona nedan är terminalsäkra",
+        "- Loggar: systemd → `journalctl --user -u <unit>`; panelstartade → "
+        "~/.local/state/tailnet-index/logs/<id>.log",
+        "",
+        "## Tjänster",
+        "| Namn | Port | Nås via | Status | Start | Stopp | Logg |",
+        "|---|---|---|---|---|---|---|",
+    ]
+    for e in entries:
+        via = (f"{e['url']} ({'serve' if e.get('served') else 'direkt'})"
+               if e.get("url") else "—")
+        unit = (e.get("controls") or {}).get("unit")
+        if unit:
+            logg = f"journalctl --user -u {unit}"
+        elif e.get("has_log"):
+            logg = f"~/.local/state/tailnet-index/logs/{e['id']}.log"
+        else:
+            logg = "—"
+        lines.append(
+            f"| {e['name']} | {e['port'] or '—'} | {via} | "
+            f"{'uppe' if e['alive'] else 'nere'} | "
+            f"{e.get('start_cmd') or '—'} | {e.get('stop_cmd') or '—'} "
+            f"| {logg} |"
+        )
+    ned = [e for e in entries if not e["alive"]]
+    lines.append("")
+    lines.append("## Nere just nu")
+    if ned:
+        for e in ned:
+            lines.append(f"- {e['name']} (:{e['port']}) — start: "
+                         f"{e.get('start_cmd') or 'se (i) i panelen'}")
+    else:
+        lines.append("- inga — alla listade tjänster svarar")
+    lines.append("")
+    lines.append("## Setup-läge")
+    lines.append(f"- {ok}/{len(checks)} kontroller gröna")
+    for c in problem:
+        lines.append(f"- [{c['state']}] {c['label']} — {c['detail']}")
+    lines += [
+        "",
+        "## Gränser",
+        "- Detta kort innehåller struktur och kommandon, inte hemligheter "
+        "— lösenord ligger i respektive tjänsts config och läses inte av "
+        "panelen",
+        "- Det avslöjar tjänstestrukturen på maskinen; dela inom kretsen",
+    ]
+    return "\n".join(lines)
+
+
 def read_log(entry, n=40):
     """Sista N loggrader för en post: journal för systemd-units,
     loggfil för panelstartade tjänster."""
@@ -1148,12 +1219,27 @@ document.querySelectorAll('[data-fix]').forEach(b => b.addEventListener('click',
   } catch (e) { msg.textContent = 'Fel: ' + e; }
   b.disabled = false;
 }));
+document.getElementById('copy-ctx').addEventListener('click', async function () {
+  const text = document.getElementById('agentctx').textContent;
+  const old = this.textContent;
+  const restore = m => { this.textContent = m;
+                         setTimeout(() => { this.textContent = old; }, 1500); };
+  try { await navigator.clipboard.writeText(text); restore('✓ Kopierat'); }
+  catch (e) {
+    try {
+      const ta = document.createElement('textarea');
+      ta.value = text; document.body.appendChild(ta); ta.select();
+      document.execCommand('copy'); ta.remove(); restore('✓ Kopierat');
+    } catch (e2) { restore('✗ Misslyckades'); }
+  }
+});
 """
 
 
-def render_setup(checks):
+def render_setup(checks, agent_ctx):
     """Setup-sida: diagnosrader (dot + label + betydelse) + fixknappar
-    med exakt kommando synligt i titeln — systemet visar sitt arbete."""
+    med exakt kommando synligt i titeln, plus agentkontextkortet
+    (människan ser exakt vad som kan delas med en agent)."""
     dotmap = {"ok": "up", "warn": "unknown", "fail": "down"}
     rows = []
     for c in checks:
@@ -1186,11 +1272,22 @@ def render_setup(checks):
 </head>
 <body>
 <main>
+<div class="top-row">
+<div>
 <h1>Setup &amp; diagnos</h1>
 <p class="sub">Självdiagnos av det panelen behöver: CLI, serve-poster, unit, linger, loggkatalog. Fix-knapparna kör endast user-nivå-kommandon — kommandot syns när du håll musen över knappen.</p>
+</div>
+<span class="topbtns">
+<button class="btn top" id="copy-ctx" title="Kopiera agentkontexten — klar att klistra in i en agent">⧉ Kopiera agentkontext</button>
+</span>
+</div>
 <ul>
 {''.join(rows)}
 </ul>
+<details>
+<summary>Agentkontext — vad du kan ge en agent (i stället för hela filen eller saxade bitar)</summary>
+<pre class="logpre" id="agentctx">{html.escape(agent_ctx)}</pre>
+</details>
 <p><a href="/">← Tillbaka till panelen</a></p>
 <footer>tailnet-index · setup &amp; diagnos · {stamp}</footer>
 </main>
@@ -1274,7 +1371,11 @@ class Handler(BaseHTTPRequestHandler):
                 body = render_notice(
                     "Setup & diagnos finns bara i riktig visning.").encode()
             else:
-                body = render_setup(setup_checks()).encode()
+                entries, _ = cached_entries()
+                checks = setup_checks()
+                body = render_setup(
+                    checks,
+                    build_agent_context(entries, checks)).encode()
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.send_header("Cache-Control", "no-cache")
@@ -1319,6 +1420,23 @@ class Handler(BaseHTTPRequestHandler):
                            code=404)
                 return
             self._json({"ok": True, "lines": read_log(entry)})
+            return
+        if self.path == "/api/context":
+            # Agentkontext: endast riktig visning (innehåller hostname,
+            # IP och portar — det är dess syfte)
+            if self.view_mode() != "real":
+                self._json({"ok": False,
+                            "detail": "agentkontext finns bara i riktig "
+                                      "visning"}, code=403)
+                return
+            entries, _ = cached_entries()
+            ctx = build_agent_context(entries, setup_checks()).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "text/markdown; charset=utf-8")
+            self.send_header("Cache-Control", "no-cache")
+            self.send_header("Content-Length", str(len(ctx)))
+            self.end_headers()
+            self.wfile.write(ctx)
             return
         if self.path not in ("/", "/index.html"):
             self.send_response(404)
