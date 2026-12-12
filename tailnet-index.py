@@ -812,6 +812,12 @@ def render(entries, serve_error=None, privacy=False):
             rows.append("<p>Inga tjänster exponerade via tailscale serve.</p>")
     stamp = strftime("%Y-%m-%d %H:%M")
     host_html = "" if privacy else " — " + html.escape(HOST)
+    footer_html = (
+        f"tailnet-index · listan är live, statusen uppdateras automatiskt · {stamp}"
+        if privacy else
+        f'tailnet-index · portlistan läses live från <code>tailscale serve status</code>'
+        f" · status probas mot varje tjänst · {stamp}"
+    )
     entries_json = json.dumps(
         {e["id"]: e for e in entries}, ensure_ascii=False, default=str
     )
@@ -845,7 +851,7 @@ def render(entries, serve_error=None, privacy=False):
 <ul>
 {''.join(rows)}
 </ul>
-<footer>tailnet-index · portlistan läses live från <code>tailscale serve status</code> · status probas mot varje tjänst · {stamp}</footer>
+<footer>{footer_html}</footer>
 </main>
 <div id="overlay" class="overlay hidden"><div class="panel" id="panel"></div></div>
 <script>{js}</script>
