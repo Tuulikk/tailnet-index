@@ -41,18 +41,25 @@ visar om de lever och låter dig starta dem som är nere.
   stopp-kommandon, projektmapp och notiser. Knappen **"⧉ Kopiera
   lista"** kopierar hela listan som text och **"Kopiera info"** i
   `(i)`-overlayt kopierar den posten.
-- **Privacy-läge**: knappen "Privacy" är en länk (`/privacy/on|off`) som
-  servern svarar med `Set-Cookie` + redirect på — ingen JS-cookie behövs
-  (JS-cookies kan vägra på `<device>.ts.net`-domäner). Servern maskar då
-  allt utom namn, kategori och status: beskrivningen ersätts av postens
-  `kind`-kategori (t.ex. "Webb-app", "AI-server (auth)"), hostname tas
-  bort ur rubriken, notiser blir "notis dold (driftinformation)" och
-  varje `(i)`-rad ersätts av VAD VÄRDET ÄR — "dolt kommando — Starta
-  finns i menyn", "serveras via tailscale serve-proxy (adress dold)",
-  "dold sökväg — lokal projektmapp" (se `_INFO_REPLACEMENTS`). Vyn blir
-  en förmågevy: vad man kan göra syns, detaljerna gör inte det.
-  Kopieringsknapparna läser samma maskade data, så de kan aldrig
-  kopiera något som inte renderas.
+- **Visningslägen** — en axel, ett läge i taget (cookien `mode`), byggt
+  via "Visning"-knappen (meny med beskrivningar; varje rad är en länk
+  som servern svarar med `Set-Cookie` + redirect på — ingen JS-cookie):
+
+  | Läge | Visas | Syfte |
+  |---|---|---|
+  | 👁 Riktig | allt; start/stopp aktivt | drift |
+  | 🙈 Privacy | namn, kategori (`kind`), status; adresser/kommandon/hostname/notiser maskade semantiskt | skärmdumpar |
+  | 🎭 Exempel 1 | samma tjänster men **fiktiva namn**, övrigt som privacy | demo utan koppling till verkligen namn |
+  | 🎭 Exempel 2 | **helt fiktiv värld**: fiktiva namn, portar (4123, 5177 …), adresser på `example.com` (RFC 2606) och ett annat antal tjänster | demo där inte ens antal eller adressformat stämmer |
+
+  I exempel-lägena visar sidan en gul banner och knappen visar aktivt
+  läge — skärmdumpen vittjar själv om att allt är påhittat.
+  Start/stopp kräver riktig visning (`/api/action` nekar annars), så
+  "Starta" på en påhittad post påverkar ingenting. Kopieringsknapparna
+  läser samma per-läge-data (fiktivt i exempel-lägena), så de kan
+  aldrig kopiera något som inte renderas. Gamla `/privacy/on|off`-
+  länkar mappas på nya läget. Lägesdatan byggs av `apply_view()` —
+  samma funktion för sida, `/api/status` och urklipp.
 - **Två kolumner** på skärmar ≥ 56 rem (`@media`-fråga; enkolumns nedan).
 - CLI-vägen: ny loopback-tjänst = `tailscale serve --bg --https=<port>
   http://127.0.0.1:<port>` + port i `REGISTRY` +

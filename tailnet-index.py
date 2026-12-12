@@ -614,10 +614,22 @@ footer { margin-top: 2rem; color: #737a90; font-size: 0.75rem; }
 .msg { margin-top: 0.8rem; font-size: 0.85rem; color: #9aa0b2; min-height: 1.2em; }
 .msg.err { color: #e05a5a; }
 .note { color: #e2a83d; font-size: 0.85rem; margin-top: 0.6rem; }
+.banner { background: #3a2f1e; border: 1px solid #e2a83d66; color: #e2a83d;
+          border-radius: 8px; padding: 0.5rem 0.8rem; margin: 0 0 1rem;
+          font-size: 0.85rem; }
+.modes { display: grid; gap: 0.5rem; margin-top: 0.8rem; }
+.mode-row { display: block; border: 1px solid #3a4056; border-radius: 8px;
+            padding: 0.6rem 0.8rem; text-decoration: none; color: inherit;
+            background: #1c1f29; }
+.mode-row:hover { background: #242836; }
+.mode-row.current { border-color: #3fbf6f66; }
+.mode-label { display: block; font-weight: 600; color: #5b9dd9; }
+.mode-desc { display: block; font-size: 0.82rem; color: #9aa0b2; margin-top: 0.15rem; }
 """
 
 PAGE_JS = """
 const ENTRIES = __ENTRIES__;
+const CURRENT_MODE = __MODE__;
 const overlay = document.getElementById('overlay');
 const panel = document.getElementById('panel');
 let currentId = null;
@@ -633,14 +645,35 @@ function closePanel() { overlay.classList.add('hidden'); currentId = null; }
 overlay.addEventListener('click', e => { if (e.target === overlay) closePanel(); });
 document.addEventListener('keydown', e => { if (e.key === 'Escape') closePanel(); });
 
-/* ---- privacy-läge: knappen är en vanlig länk (/privacy/on|off) som
-   servern svarar med Set-Cookie + redirect på — ingen JS-cookie behövs.
-   Servern maskar då alla känsliga värden (portar/URL:er) i HTML,
-   ENTRIES och /api/status ---- */
+/* ---- visningsläge: knappen öppnar menyn; varje rad är en länk som
+   servern svarar med Set-Cookie + redirect på (ingen JS-cookie) ---- */
+const MODES = [
+  ['real', '👁 Riktig visning', 'Allt innehåll; tjänsterna styrs via knapparna.'],
+  ['privacy', '🙈 Privacy', 'Namn, kategori och status — adresser och kommandon dolda.'],
+  ['example1', '🎭 Exempel 1', 'Fiktiva namn, samma uppsättning tjänster, detaljer dolda.'],
+  ['example2', '🎭 Exempel 2', 'Helt fiktiv värld — även portar, adresser och antal är påhittade.'],
+];
+function modeMenu() {
+  openPanel(`
+    <button class="close abtn" data-close>Stäng</button>
+    <h2>Visningsläge</h2>
+    <p style="color:#9aa0b2;font-size:.9rem">Läget sparas i en cookie och gäller tills du byter. Start/stopp kräver riktig visning.</p>
+    <div class="modes">
+      ${MODES.map(([id, label, desc]) => `
+        <a class="mode-row${id === CURRENT_MODE ? ' current' : ''}" href="/mode/${id}">
+          <span class="mode-label">${label}${id === CURRENT_MODE ? ' ✓' : ''}</span>
+          <span class="mode-desc">${desc}</span>
+        </a>`).join('')}
+    </div>
+  `);
+  panel.querySelectorAll('[data-close]').forEach(b =>
+    b.addEventListener('click', closePanel));
+}
+document.getElementById('mode-btn').addEventListener('click', modeMenu);
 
-/* ---- kopiering: läser ENDAST från ENTRIES. I privacy-läge är ENTRIES
-   maskad av servern — kopiering kan därmed aldrig ut data som inte
-   renderas. ---- */
+/* ---- kopiering: läser ENDAST från ENTRIES. I privacy- och
+   exempel-lägena är ENTRIES maskad/fiktiv av servern — kopiering kan
+   därmed aldrig ut data som inte renderas. ---- */
 async function copyText(text, btn) {
   const old = btn.textContent;
   const restore = msg => { btn.textContent = msg;
@@ -748,7 +781,7 @@ function infoPanel(id) {
     <table>${urlRow}${rows}</table>
     ${e.note ? `<div class="note">${esc(e.note)}</div>` : ''}
     ${(e.info || []).some(([k, v]) => /dol[dt]/.test(String(v))) ?
-      `<div class="note">Känsliga detaljer är dolda (privacy) — slå av Privacy för att se dem.</div>` : ''}
+      `<div class="note">Känsliga detaljer är dolda (privacy) — växla till riktig visning för att se dem.</div>` : ''}
     <div class="actions"><button class="abtn" data-copyinfo>Kopiera info</button></div>
   `);
   panel.querySelectorAll('[data-close]').forEach(b =>
@@ -768,8 +801,81 @@ refreshStatus();
 """
 
 
-def render(entries, serve_error=None, privacy=False):
-    entries = public_entries(entries, privacy)
+# ------------------------------------------------- visningslägen
+
+# En axel, fyra lägen: riktig → privacy → exempel 1 → exempel 2.
+# Ett läge i taget (cookien "mode") — inga tvetydiga kombinationer.
+VALID_MODES = ("real", "privacy", "example1", "example2")
+_MODE_LABELS = {"real": "riktig", "privacy": "privacy",
+                "example1": "exempel 1", "example2": "exempel 2"}
+_MODE_EMOJI = {"real": "👁", "privacy": "🙈",
+               "example1": "🎭", "example2": "🎭"}
+
+# Exempel 1: fiktiva titlar i stabil ordning (samma uppsättning tjänster,
+# så screenshots från olika tidpunkter hänger ihop).
+EXAMPLE1_NAMES = ["Rökbay", "Nattmur", "Solvind", "Fjällväv", "Månprotokoll",
+                  "Dagsljus", "Granvind", "Kaskadkarta", "Ljungbox",
+                  "Tallkott", "Vindros", "Strandhugg"]
+
+# Exempel 2: helt fiktiv värld. Portarna ligger i uppenbart påhittade
+# span, adresserna på example.com (RFC 2606, reserverat för exempel) och
+# antalet (7) motsvarar inte det riktiga (12).
+_EXAMPLE2_SET = [
+    ("Rökbay", "Webb-app", "Exempel-app för demonstration", 4123, True),
+    ("Nattmur API", "API-tjänst", "Exempel-API (OpenAI-kompatibelt)", 5177, True),
+    ("Solvind Portal", "Webb-app", "Exempel-gränssnitt", 6044, True),
+    ("Fjällväv", "AI-server (auth)", "Exempel-server (auth krävs)", 7310, False),
+    ("Månprotokoll", "Samordningstjänst",
+     "Exempel-samordning — board och ärenden", 4448, True),
+    ("Dagsljus", "Statisk sajt", "Exempel-sajt (byggd output)", 5282, True),
+    ("Granvind", "Admin-gränssnitt", "Exempel-admin med systemkonto", 6906, False),
+]
+
+
+def apply_view(entries, mode):
+    """Vänd riktiga poster till valt visningsläge.
+
+    Samma funktion används av sidrenderingen, /api/status och därmed
+    indirekt kopieringsknapparna — alla vyer visar samma värld.
+    """
+    if mode == "real":
+        return entries
+    if mode == "privacy":
+        return public_entries(entries, True)
+    if mode == "example1":
+        view = public_entries(entries, True)
+        for i, e in enumerate(view):
+            e["name"] = EXAMPLE1_NAMES[i % len(EXAMPLE1_NAMES)]
+            e["id"] = f"ex1-{i + 1}"  # riktiga port-id:n lämnar inte DOM:en
+        return view
+    if mode == "example2":
+        out = []
+        for i, (name, kind, desc, port, alive) in enumerate(_EXAMPLE2_SET, 1):
+            out.append({
+                "id": f"ex2-{i}", "port": port, "name": name, "kind": kind,
+                "desc": desc, "served": True, "known": True,
+                "url": f"https://demo-{i}.example.com:{port}/",
+                "alive": alive,
+                "probe_detail": f"exempel-status: {'uppe' if alive else 'nere'}",
+                "note": "Exempel-läge — uppgifterna är påhittade och styr "
+                        "inga riktiga tjänster.",
+                "can_start": True, "can_stop": True,
+                "info": [
+                    ("Systemd-unit", f"example-{i}.service (påhittad)"),
+                    ("Start", f"systemctl --user start example-{i}.service"),
+                    ("Stopp", f"systemctl --user stop example-{i}.service"),
+                    ("Mekanism",
+                     f"tailscale serve-proxy till 127.0.0.1:{port} (exempel)"),
+                    ("Serve-kommando",
+                     f"tailscale serve --bg --https={port} "
+                     f"http://127.0.0.1:{port} (exempel)"),
+                ],
+            })
+        return out
+    return entries
+
+
+def render(entries, serve_error=None, mode="real"):
     rows = []
     if serve_error:
         rows.append(
@@ -811,23 +917,29 @@ def render(entries, serve_error=None, privacy=False):
         if not entries:
             rows.append("<p>Inga tjänster exponerade via tailscale serve.</p>")
     stamp = strftime("%Y-%m-%d %H:%M")
-    host_html = "" if privacy else " — " + html.escape(HOST)
-    footer_html = (
-        f"tailnet-index · listan är live, statusen uppdateras automatiskt · {stamp}"
-        if privacy else
-        f'tailnet-index · portlistan läses live från <code>tailscale serve status</code>'
-        f" · status probas mot varje tjänst · {stamp}"
-    )
+    host_html = " — " + html.escape(HOST) if mode == "real" else ""
+    footer_html = {
+        "real": f'tailnet-index · portlistan läses live från '
+                f'<code>tailscale serve status</code> · status probas mot '
+                f"varje tjänst · {stamp}",
+        "privacy": f"tailnet-index · listan är live, statusen uppdateras "
+                   f"automatiskt · {stamp}",
+        "example1": f"tailnet-index · exempelvisning — namnen är påhittade · {stamp}",
+        "example2": f"tailnet-index · exempeldatum — allt innehåll är påhittat · {stamp}",
+    }[mode]
+    banner = {
+        "example1": "🎭 Exempelvisning — namnen är påhittade; detaljer och "
+                    "adresser dolda.",
+        "example2": "🎭 Exempelläge — ALLT innehåll är påhittat: namn, "
+                    "portar, adresser och antal tjänster.",
+    }.get(mode)
+    banner_html = f'<div class="banner">{banner}</div>' if banner else ""
     entries_json = json.dumps(
         {e["id"]: e for e in entries}, ensure_ascii=False, default=str
     )
-    js = PAGE_JS.replace("__ENTRIES__", entries_json)
-    if privacy:
-        priv_href, priv_label, priv_title = (
-            "/privacy/off", "🙈 Privacy: på", "Sluta dölja portar och URL:er")
-    else:
-        priv_href, priv_label, priv_title = (
-            "/privacy/on", "👁 Privacy: av", "Visa upp sidan utan portar och URL:er")
+    js = (PAGE_JS
+          .replace("__ENTRIES__", entries_json)
+          .replace("__MODE__", json.dumps(mode)))
     return f"""<!doctype html>
 <html lang="sv" data-theme="tailnet-dark">
 <head>
@@ -845,9 +957,10 @@ def render(entries, serve_error=None, privacy=False):
 </div>
 <span class="topbtns">
 <button class="btn top" id="copy-all" title="Kopiera listan som text">⧉ Kopiera lista</button>
-<a class="btn top" id="privacy-toggle" href="{priv_href}" title="{priv_title}">{priv_label}</a>
+<button class="btn top" id="mode-btn" title="Välj visningsläge">{_MODE_EMOJI[mode]} Visning: {_MODE_LABELS[mode]}</button>
 </span>
 </div>
+{banner_html}
 <ul>
 {''.join(rows)}
 </ul>
@@ -876,11 +989,27 @@ def cached_entries(max_age=5.0):
 
 
 class Handler(BaseHTTPRequestHandler):
-    def privacy_on(self):
-        """Privacy-läge styrs av cookie (sätts av sidans toggle-knapp)."""
+    def view_mode(self):
+        """Aktivt visningsläge ur cookien (bakåtkompatibel med privacy=1)."""
         cookie = self.headers.get("Cookie", "")
-        return any(p.strip() == "privacy=1"
-                   for p in cookie.split(";") if p.strip())
+        for part in cookie.split(";"):
+            k, _, v = part.strip().partition("=")
+            if k == "mode" and v in VALID_MODES:
+                return v
+        if any(p.strip() == "privacy=1"
+               for p in cookie.split(";") if p.strip()):
+            return "privacy"
+        return "real"
+
+    def _set_mode(self, mode):
+        """Byt läge utan JS: cookie sätts av servern + redirect till /."""
+        self.send_response(303)
+        self.send_header("Set-Cookie",
+                         f"mode={mode}; Max-Age=31536000; "
+                         "SameSite=Strict; Path=/")
+        self.send_header("Location", "/")
+        self.send_header("Content-Length", "0")
+        self.end_headers()
 
     def _json(self, obj, code=200):
         body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
@@ -893,16 +1022,12 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         m_priv = re.match(r"^/privacy/(on|off)$", self.path)
-        if m_priv:
-            # Toggle utan JS: cookie sätts av servern + redirect till /
-            value = "1" if m_priv.group(1) == "on" else "0"
-            self.send_response(303)
-            self.send_header("Set-Cookie",
-                             f"privacy={value}; Max-Age=31536000; "
-                             "SameSite=Strict; Path=/")
-            self.send_header("Location", "/")
-            self.send_header("Content-Length", "0")
-            self.end_headers()
+        if m_priv:  # bakåtkompatibla länkar mappas på mode-cookien
+            self._set_mode("privacy" if m_priv.group(1) == "on" else "real")
+            return
+        m_mode = re.match(r"^/mode/([a-z0-9]+)$", self.path)
+        if m_mode and m_mode.group(1) in VALID_MODES:
+            self._set_mode(m_mode.group(1))
             return
         if self.path == "/healthz":
             body = b"ok\n"
@@ -914,12 +1039,13 @@ class Handler(BaseHTTPRequestHandler):
             return
         if self.path == "/api/status":
             entries, _ = cached_entries()
-            privacy = self.privacy_on()
+            mode = self.view_mode()
+            view = apply_view(entries, mode)
             self._json({"status": {
                 e["id"]: {"alive": e["alive"],
-                          **({} if privacy else
-                             {"detail": e.get("probe_detail")})}
-                for e in entries
+                          **({} if mode in ("privacy", "example1")
+                             else {"detail": e.get("probe_detail")})}
+                for e in view
             }})
             return
         if self.path not in ("/", "/index.html"):
@@ -927,8 +1053,9 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             return
         entries, err = cached_entries()
-        body = render(entries, serve_error=err,
-                      privacy=self.privacy_on()).encode("utf-8")
+        mode = self.view_mode()
+        body = render(apply_view(entries, mode),
+                      serve_error=err, mode=mode).encode("utf-8")
         self.send_response(200)
         self.send_header("Content-Type", "text/html; charset=utf-8")
         self.send_header("Cache-Control", "no-cache")
@@ -960,6 +1087,15 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError("action måste vara start|stop")
         except Exception as e:
             self._json({"ok": False, "detail": f"felaktig begäran: {e}"}, code=400)
+            return
+        # Styrning kräver riktig visning — i privacy- och exempel-lägen
+        # får inga riktiga tjänster påverkas (t.ex. "Starta" på en
+        # påhittad post i exempel-läge).
+        if self.view_mode() != "real":
+            self._json({"ok": False,
+                        "detail": "åtgärder är avstängda utanför riktig "
+                                  "visning (byt läge via Visning-menyn)"},
+                       code=403)
             return
         entries, _ = cached_entries()
         entry = next((e for e in entries if e["id"] == entry_id), None)
