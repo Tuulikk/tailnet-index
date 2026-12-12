@@ -1,41 +1,182 @@
 #!/usr/bin/env python3
-"""tailnet-index — rotsidan för maskinens tailnet.
+"""tailnet-index — rotsida och kontrollpanel för maskinens tailnet.
 
 Ligger bakom `tailscale serve` på roten (https://<host>.ts.net/) och listar
-ALLA projekt som exponerats via `tailscale serve`, med länkar per port.
+ALLA projekt som exponerats via `tailscale serve` — plus direkt-bindna
+tjänster (t.ex. OpenCode som lyssnar på tailnet-IP:et i stället).
 
 Principer:
 - Ingen doc-drift: portlistan hämtas LEVANDE från
-  `tailscale serve status --json` vid varje anrop. Nya `serve`-poster
-  dyker upp automatiskt; döda försvinner.
+  `tailscale serve status --json` vid varje anrop; OpenCode:s URL läses
+  live från `~/.local/state/opencode/service.json`. Nya `serve`-poster
+  dyker upp automatiskt.
 - Driftsynlig: en port som saknas i registret (REGISTRY nedan) listas som
-  "Okänd tjänst" i stället för att döljas — registret ska hållas aktuell
-  av den som lägger upp tjänsten.
+  "Okänd tjänst" i stället för att döljas.
+- Status: varje tjänst probas (HTTP GET mot lokalt gränssnitt) → grön
+  punkt = svarar, röd = nere. Nere-tjänster listas kvar — de ska kunna
+  startas.
+- Kontroll: "=" -knappen öppnar en meny med start/stopp (POST-endpoint,
+  kommandona kommer ENDAST från REGISTRY — aldrig från anropet).
+  "(i)" -knappen visar hur projektet är serverat.
 - Stdlib bara; bindar 127.0.0.1 (tailscale serve proxyar).
 """
 import html
+import http.client
 import json
+import os
+import re
+import signal
+import ssl
 import subprocess
 import sys
+import time
+from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from time import strftime
+from urllib.parse import urlparse
 
-# Port -> (namn, beskrivning). Hålls aktuell av den som exponerar tjänsten.
-# En port som saknas här listas som "Okänd tjänst" — uppdatera då registret.
-REGISTRY = {
-    5055: ("Torsk", "Fråge- och svarsmotor (GEDE UI)"),
-    8080: ("PolyStrata", "LLM-strata-API (OpenAI-kompatibelt)"),
-    8504: ("PI WEB", "PI WEB-app"),
-    9530: ("GnawPlanner", "Personlig planering — dag/vecka/månad (etapp 1)"),
-    9630: ("GnawRelay", "Samordningsserver — board, ärenden, regler"),
-}
+HOST = "pika-miss-and-love-you.ilish-pollux.ts.net"
+LOCAL_PORT = 4430
 
 # Den egna index-porten listas inte (den ÄR sidan): 4430 = lokal lyssnare,
 # 443 = indexet självt bakom tailscale serve-roten.
 SELF_PORTS = {4430, 443}
 
+OPENCODE_STATE = "/home/tuulikk/.local/state/opencode/service.json"
+LOG_DIR = "/home/tuulikk/.local/state/tailnet-index/logs"
 
-def served_ports():
+SYSTEMCTL = "/usr/bin/systemctl"
+MOTOR2 = "/home/tuulikk/.cargo/bin/motor2"
+
+# Registret: id -> metadata. Id är porten (som str) eller ett namn för
+# direkt-bindna tjänster. Kontrollkommandon definieras HÄR — API:et tar
+# emot bara id + verb ("start"/"stop") och slår upp kommandot, så inget
+# anrop kan köra godtyckliga kommandon.
+#
+# Kontrollfält:
+#   unit      — systemd user-unit: start/stopp via systemctl --user
+#   start     — argv som startas fristående (setsid, logg i LOG_DIR)
+#   stop      — argv för ordnad stopp (t.ex. Motor2:s egen CLI)
+#   stop_port — stopp = hitta pid på porten och skicka SIGTERM
+#   none      — ingen kontroll (varför står i "note")
+REGISTRY = {
+    "5055": {
+        "name": "Torsk",
+        "desc": "Fråge- och svarsmotor (GEDE UI)",
+        "unit": "torsk-server.service",
+    },
+    "8080": {
+        "name": "PolyStrata",
+        "desc": "LLM-strata-API (OpenAI-kompatibelt)",
+        "note": "Web-servern körs som fristående python-process (ej systemd); "
+                "polystrata-ornith/-strata-units är modell-servrarna. Startas "
+                "från projektet — inga knappar här.",
+    },
+    "8504": {
+        "name": "PI WEB",
+        "desc": "PI WEB-app",
+        "unit": "pi-web.service",
+    },
+    "9300": {
+        "name": "Motor2 — prod",
+        "desc": "AI-assistentserver, skarp miljö (auth krävs)",
+        "start": [MOTOR2, "up", "prod"],
+        "stop": [MOTOR2, "stop", "prod"],
+        "repo": "/mnt/secret-stash2/Drive/dev/Gnaw-Software/Motor2",
+    },
+    "9530": {
+        "name": "GnawPlanner",
+        "desc": "Personlig planering — dag/vecka/månad",
+        "unit": "gnawplanner.service",
+    },
+    "9630": {
+        "name": "GnawRelay",
+        "desc": "Samordningsserver — board, ärenden, regler",
+        "note": "Agentmiljöns samordningsserver: startas/stoppas av "
+                "agent-sessionerna själva. Stoppa inte härifrån — pågående "
+                "sessioner förlorar koordinationen.",
+    },
+    "8001": {
+        "name": "Worlds on Paper",
+        "desc": "Statisk sajt (builder/output)",
+        "start": ["/usr/bin/python3", "-m", "http.server",
+                  "--bind", "127.0.0.1",
+                  "--directory", "builder/output", "8001"],
+        "cwd": "/mnt/secret-stash2/Drive/dev/Gnaw-Software/worlds-on-paper-static",
+        "stop_port": True,
+        "repo": "/mnt/secret-stash2/Drive/dev/Gnaw-Software/worlds-on-paper-static",
+        "note": "Startknappen serverar färdigbyggd output på loopback "
+                "(serve-proxy:n exponerar den); byggning/admin sköts via "
+                "projektets site-manager (manage_site.py).",
+    },
+    "8094": {
+        "name": "Kindi-status",
+        "desc": "Live-översikt för kindi-bonsai",
+        "unit": "kindi-status.service",
+        "repo": "/mnt/secret-stash2/Drive/dev/Gnaw-Software/kindi-status",
+        "note": "Modellservern bakom (kindi-bonsai) har egen unit: "
+                "kindi-bonsai.service — styrs från terminalen.",
+    },
+}
+
+# Direkt-bindna tjänster: syns inte i `tailscale serve status` men är
+# ändå nåbara på tailnet. De binder själv 0.0.0.0 eller tailnet-IP:et —
+# en serve-post på samma port skulle krocka med bindningen (EADDRINUSE),
+# så länken pekar direkt på tailnet-IP (HTTP; tailnet-trafik krypteras
+# av WireGuard). "port" = porten tjänsten lyssnar på; URL:en byggs live
+# från `tailscale ip -4`. OpenCode:s fulla URL läses i stället live från
+# state-filen (porten väljs dynamiskt av opencode serve).
+DIRECT = {
+    "motor2-test": {
+        "name": "Motor2 — test",
+        "desc": "AI-assistentserver, testmiljö (auth krävs)",
+        "port": 9301,
+        "start": [MOTOR2, "up", "test"],
+        "stop": [MOTOR2, "stop", "test"],
+        "repo": "/mnt/secret-stash2/Drive/dev/Gnaw-Software/Motor2",
+        "note": "Binder 0.0.0.0 (Motor2:s design) och når därför direkt "
+                "via tailnet — ingen tailscale serve-post.",
+    },
+    "jobseeker": {
+        "name": "Jobseeker Web",
+        "desc": "Jobseeker webbserver (arbetsök-data, lösenordsskyddad)",
+        "port": 9410,
+        "start": ["/usr/bin/bash", "run_jobseeker_server.sh"],
+        "cwd": "/mnt/secret-stash2/Drive/dev/Gnaw-Software/Jobseeker",
+        "stop_port": True,
+        "repo": "/mnt/secret-stash2/Drive/dev/Gnaw-Software/Jobseeker",
+        "note": "Binder 0.0.0.0 + appens eget lösenord (LAN-delning i "
+                "jobseeker_server.toml) → direkt via tailnet, ingen "
+                "serve-post på samma port.",
+    },
+    "opencode": {
+        "name": "OpenCode",
+        "desc": "Agent-harness (server + web-UI), gemensam CPU-budget",
+        "url_state": OPENCODE_STATE,
+        "unit": "opencode-agent.service",
+        "repo": None,
+        "note": "Lösen för direkt mot tailnet-IP i stället för tailscale "
+                "serve. Ingen start/stopp-knapp här: stoppar du OpenCode "
+                "avslutar du alla aktiva agent-sessioner. Styr i så fall "
+                "från terminalen: systemctl --user stop opencode-agent.service",
+    },
+    "cockpit": {
+        "name": "Cockpit",
+        "desc": "Serveradministration i webbläsaren (inloggning med systemkonto)",
+        "port": 9090,
+        "scheme": "https",
+        "note": "Systemenhet (cockpit.socket, kräver root) — socket-"
+                "aktiverad och enabled vid boot, så ingen start/stopp-"
+                "knapp här. Styrs i så fall från terminalen: "
+                "sudo systemctl start cockpit.socket",
+    },
+}
+
+# Poster som ÄN är i REGISTRY men saknar serve-post listas med röd punkt
+# och notis — serve-kommandot står i (i)-overlayt.
+
+
+def serve_ports():
     """Ports exponerade via `tailscale serve` (HTTPS), sorterade."""
     out = subprocess.run(
         ["tailscale", "serve", "status", "--json"],
@@ -49,74 +190,535 @@ def served_ports():
     return [p for p in ports if p not in SELF_PORTS]
 
 
-def render(ports, error=None):
-    host = "pika-miss-and-love-you.ilish-pollux.ts.net"
+def opencode_url():
+    """OpenCode:s service-URL, live från state-filen (url + pid)."""
+    try:
+        with open(OPENCODE_STATE, encoding="utf-8") as f:
+            data = json.load(f)
+        url = data.get("url")
+        pid = data.get("pid")
+        if pid and not os.path.exists(f"/proc/{pid}"):
+            return None  # processen state-filen pekar på är död
+        return url
+    except Exception:
+        return None
+
+
+_tsip_cache = {"ts": 0.0, "ip": None}
+
+
+def tailnet_ip():
+    """Maskinens tailnet-IPv4, cachad 60 s (för direkt-bindna URL:er)."""
+    now = time.time()
+    if _tsip_cache["ip"] is None or now - _tsip_cache["ts"] > 60:
+        try:
+            out = subprocess.run(
+                ["tailscale", "ip", "-4"],
+                capture_output=True, text=True, timeout=5,
+            )
+            if out.returncode == 0 and out.stdout.strip():
+                _tsip_cache["ip"] = out.stdout.strip().splitlines()[0].strip()
+        except Exception:
+            pass
+        _tsip_cache["ts"] = now
+    return _tsip_cache["ip"] or "127.0.0.1"
+
+
+def probe_url(host, port, path="/", timeout=1.5, scheme="http"):
+    """True om en HTTP(S)-server svarar (status < 500) på host:port."""
+    try:
+        conn = _connection(host, port, scheme, timeout)
+        conn.request("GET", path)
+        resp = conn.getresponse()
+        resp.read(64)
+        conn.close()
+        return resp.status < 500
+    except Exception:
+        return False
+
+
+_tls_ctx = None
+
+
+def _connection(host, port, scheme, timeout):
+    if scheme == "https":
+        global _tls_ctx
+        if _tls_ctx is None:
+            # Lokala tjänster kan ha self-signed cert (Cockpit) —
+            # vi probas bara liveness, cert valideras inte.
+            _tls_ctx = ssl.create_default_context()
+            _tls_ctx.check_hostname = False
+            _tls_ctx.verify_mode = ssl.CERT_NONE
+        return http.client.HTTPSConnection(host, port, timeout=timeout,
+                                           context=_tls_ctx)
+    return http.client.HTTPConnection(host, port, timeout=timeout)
+
+
+def probe(entry, timeout=1.5):
+    """Liveness för en post: (alive, detalj-text).
+
+    Serve-poster probas mot 127.0.0.1:port — serve-proxy svarar nämligen
+    med eget (fel)svar även när backend är nere, så ett DNS-prob genom
+    proxy:n kan inte skilja uppe från nere.
+    """
+    target = entry.get("probe_target")
+    scheme = "http"
+    if target:
+        host, port, path = target[0], target[1], target[2]
+        if len(target) > 3:
+            scheme = target[3]
+    elif entry.get("url"):
+        parsed = urlparse(entry["url"])
+        host = parsed.hostname or "127.0.0.1"
+        port = parsed.port or (443 if parsed.scheme == "https" else 80)
+        path = parsed.path or "/"
+        scheme = parsed.scheme
+    else:
+        return False, "saknar URL (tjänsten ej startad?)"
+    if probe_url(host, port, path, timeout, scheme):
+        return True, f"HTTP-svar på {host}:{port}"
+    return False, "ingen HTTP-svar (anslutningen nekas eller timeout)"
+
+
+def collect_entries(force=False):
+    """Bygg alla poster: serve-poster ∪ registerposter ∪ direkt-bindna.
+
+    Varje post: id, port, name, desc, url, served, known, alive, note,
+    info (rader för (i)-overlayt), can_start, can_stop, controls.
+    """
+    try:
+        live = serve_ports()
+        serve_error = None
+    except Exception as e:
+        live, serve_error = [], e
+
+    entries = []
+    seen_ports = set()
+    for port in sorted(set(live) | {int(k) for k in REGISTRY if k.isdigit()}):
+        pid = str(port)
+        seen_ports.add(pid)
+        conf = REGISTRY.get(pid)
+        if conf is None:
+            entry = {
+                "id": pid, "port": port, "name": "Okänd tjänst",
+                "desc": f"proxy till 127.0.0.1:{port} — saknas i registret",
+                "served": port in live, "known": False,
+                "note": "Uppdatera REGISTRY i tailnet-index.py.",
+            }
+        else:
+            entry = {
+                "id": pid, "port": port, "name": conf["name"],
+                "desc": conf["desc"], "served": port in live, "known": True,
+                "note": conf.get("note"),
+            }
+            _add_controls(entry, conf, port)
+        entry["url"] = f"https://{HOST}:{port}/"
+        entry["probe_target"] = ("127.0.0.1", port, "/")
+        entries.append(entry)
+
+    # Direkt-bindna (Motor2 test, Jobseeker, Cockpit, OpenCode)
+    for did, conf in DIRECT.items():
+        entry = {
+            "id": did, "name": conf["name"],
+            "desc": conf["desc"], "served": False, "known": True,
+            "note": conf.get("note"),
+        }
+        if conf.get("url_state"):
+            # Full URL live från state-fil (OpenCode)
+            entry["port"] = None
+            entry["url"] = opencode_url()
+            entry["info_url_source"] = conf["url_state"]
+            _add_controls(entry, conf, None)
+        else:
+            # Fast port; URL via tailnet-IP, prob mot loopback
+            port = conf["port"]
+            entry["port"] = port
+            scheme = conf.get("scheme", "http")
+            entry["url"] = f"{scheme}://{tailnet_ip()}:{port}/"
+            entry["probe_target"] = ("127.0.0.1", port, "/", scheme)
+            _add_controls(entry, conf, port)
+        entries.append(entry)
+
+    # Liveness — parallellt
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        results = list(pool.map(lambda e: (e, probe(e)), entries))
+    for entry, (alive, detail) in results:
+        entry["alive"] = alive
+        entry["probe_detail"] = detail
+
+    # Sortering: kända portar numeriskt, OpenCode (port=None) sist.
+    entries.sort(key=lambda e: (e["port"] is None, e["port"] or 0))
+    return entries, serve_error
+
+
+def _add_controls(entry, conf, port):
+    """Fyll entry med kontroll-info + (i)-rader utifrån REGISTRY-konf."""
+    info = []
+    start_cmd, stop_cmd = None, None
+    if conf.get("unit"):
+        unit = conf["unit"]
+        start_cmd = f"systemctl --user start {unit}"
+        stop_cmd = f"systemctl --user stop {unit}"
+        info.append(("Systemd-unit", unit))
+        entry["can_start"] = True
+        entry["can_stop"] = True
+    else:
+        if conf.get("start"):
+            start_cmd = " ".join(conf["start"]) + (
+                f"  (från {conf['cwd']})" if conf.get("cwd") else "")
+            info.append(("Projektmapp", conf.get("cwd") or conf.get("repo")))
+            entry["can_start"] = True
+        if conf.get("stop"):
+            stop_cmd = " ".join(conf["stop"])
+            entry["can_stop"] = True
+        if conf.get("stop_port"):
+            stop_cmd = f"SIGTERM till processen på port {port}"
+            entry["can_stop"] = entry.get("can_start", False)
+    if conf.get("repo") and ("Projektmapp", conf.get("cwd")) not in info:
+        info.append(("Projekt", conf["repo"]))
+    if start_cmd:
+        info.append(("Start", start_cmd))
+    if stop_cmd:
+        info.append(("Stopp", stop_cmd))
+    if entry.get("served"):
+        info.append(("Mekanism",
+                     f"tailscale serve → 127.0.0.1:{port}"))
+        info.append(("Serve-kommando",
+                     f"tailscale serve --bg --https={port} "
+                     f"http://127.0.0.1:{port}"))
+    elif entry.get("url"):
+        info.append(("Mekanism",
+                     "direkt-bindning — lyssnar själv på tailnet-IP "
+                     "(ingen tailscale serve)"))
+        if entry.get("info_url_source"):
+            info.append(("URL-källa",
+                         f"läs live: {entry['info_url_source']}"))
+    entry["info"] = info
+    entry["controls"] = {
+        "unit": conf.get("unit"),
+        "start": conf.get("start"),
+        "stop": conf.get("stop"),
+        "stop_port": conf.get("stop_port", False),
+        "port": port,
+        "cwd": conf.get("cwd"),
+    }
+    entry["start_cmd"] = start_cmd
+    entry["stop_cmd"] = stop_cmd
+
+
+# ---------------------------------------------------------------- kontroll
+
+def pid_on_port(port):
+    """Pid för processen som lyssnar på porten (ss), eller None."""
+    try:
+        out = subprocess.run(
+            ["/usr/bin/ss", "-tlnpH", f"sport = :{port}"],
+            capture_output=True, text=True, timeout=5,
+        )
+        m = re.search(r"pid=(\d+)", out.stdout)
+        return int(m.group(1)) if m else None
+    except Exception:
+        return None
+
+
+def run_checked(argv, timeout=60):
+    out = subprocess.run(argv, capture_output=True, text=True, timeout=timeout)
+    return out.returncode == 0, (out.stdout + out.stderr).strip()[:400]
+
+
+def spawn_detached(argv, cwd=None, log_name=None):
+    """Starta fristående: egen session, stdout/stderr → loggfil."""
+    os.makedirs(LOG_DIR, exist_ok=True)
+    log = open(os.path.join(LOG_DIR, f"{log_name}.log"), "ab")
+    return subprocess.Popen(
+        argv, cwd=cwd, stdout=log, stderr=subprocess.STDOUT,
+        stdin=subprocess.DEVNULL, start_new_session=True,
+    )
+
+
+def do_action(entry, action):
+    """Utför start/stopp för en post. Retur: (ok, meddelande)."""
+    c = entry["controls"]
+    try:
+        if action == "start":
+            if c.get("unit"):
+                ok, out = run_checked([SYSTEMCTL, "--user", "start", c["unit"]])
+                return ok, out or "systemd-unit startad"
+            if c.get("start"):
+                spawn_detached(c["start"], cwd=c.get("cwd"), log_name=entry["id"])
+                return True, "startkommando kört — statusen uppdateras om en stund"
+            return False, "posten har ingen startmetod"
+        if action == "stop":
+            if c.get("unit"):
+                ok, out = run_checked([SYSTEMCTL, "--user", "stop", c["unit"]])
+                return ok, out or "systemd-unit stoppad"
+            if c.get("stop"):
+                ok, out = run_checked(c["stop"])
+                return ok, out or "stoppkommando kört"
+            if c.get("stop_port") and c.get("port"):
+                pid = pid_on_port(c["port"])
+                if pid is None:
+                    return False, "hittar ingen process på porten (redan nere?)"
+                os.kill(pid, signal.SIGTERM)
+                return True, f"SIGTERM skickad till pid {pid}"
+            return False, "posten har ingen stoppmetod"
+        return False, f"okänd åtgärd: {action}"
+    except subprocess.TimeoutExpired:
+        return False, "kommandot tog för lång tid — kontrollera status"
+    except Exception as e:
+        return False, str(e)[:300]
+
+
+# ------------------------------------------------------------------ vy
+
+PAGE_CSS = """
+* { box-sizing: border-box; }
+body { margin: 0; background: #0d0f14; color: #e9eaf0;
+       font-family: system-ui, -apple-system, "Segoe UI", sans-serif; }
+main { max-width: 44rem; margin: 3rem auto; padding: 0 1rem; }
+h1 { font-size: 1.3rem; margin: 0 0 0.2rem; }
+.sub { color: #737a90; font-size: 0.85rem; margin: 0 0 1.5rem; }
+ul { list-style: none; padding: 0; display: grid; gap: 0.6rem; }
+li { background: #1c1f29; border: 1px solid #2b3040; border-radius: 8px;
+     padding: 0.7rem 0.9rem; display: flex; align-items: flex-start;
+     gap: 0.7rem; }
+li.unknown { border-color: #e2a83d55; }
+.dot { flex: none; width: 11px; height: 11px; border-radius: 50%;
+       margin-top: 0.5rem; background: #555c6e; }
+.dot.up { background: #3fbf6f; box-shadow: 0 0 6px #3fbf6f66; }
+.dot.down { background: #e05a5a; box-shadow: 0 0 6px #e05a5a55; }
+.dot.unknown { background: #e2a83d; }
+.body { flex: 1; min-width: 0; }
+.name-row { display: flex; align-items: baseline; gap: 0.4rem; }
+a { color: #5b9dd9; font-weight: 600; font-size: 1.05rem;
+     text-decoration: none; }
+a:hover { color: #79b3e8; }
+.port { color: #737a90; font-size: 0.8rem; }
+.body p { margin: 0.2rem 0 0; color: #b4b8c8; font-size: 0.88rem; }
+.state { font-size: 0.75rem; margin-top: 0.25rem !important; color: #737a90; }
+.buttons { flex: none; display: flex; gap: 0.35rem; margin-top: 0.25rem; }
+.btn { width: 26px; height: 26px; border-radius: 6px; border: 1px solid #3a4056;
+       background: #242836; color: #c6cad8; font-size: 0.85rem; cursor: pointer;
+       display: flex; align-items: center; justify-content: center; padding: 0; }
+.btn:hover { background: #2e3345; color: #fff; }
+.error { color: #e05a5a; }
+footer { margin-top: 2rem; color: #737a90; font-size: 0.75rem; }
+/* overlays */
+.overlay { position: fixed; inset: 0; background: #0d0f14cc;
+           display: flex; align-items: center; justify-content: center;
+           z-index: 10; }
+.overlay.hidden { display: none; }
+.panel { background: #171a23; border: 1px solid #3a4056; border-radius: 12px;
+         padding: 1.2rem 1.4rem; max-width: 34rem; width: calc(100% - 2rem);
+         max-height: 80vh; overflow: auto; }
+.panel h2 { margin: 0 0 0.4rem; font-size: 1.1rem; }
+.panel .close { float: right; }
+.panel table { border-collapse: collapse; width: 100%; margin-top: 0.6rem; }
+.panel td { padding: 0.3rem 0.5rem 0.3rem 0; vertical-align: top;
+            font-size: 0.88rem; }
+.panel td.k { color: #737a90; white-space: nowrap; }
+.panel td.v { color: #d5d8e2; word-break: break-all; }
+.panel code { background: #242836; border-radius: 4px; padding: 0.1rem 0.3rem;
+              font-size: 0.82rem; }
+.actions { display: flex; gap: 0.6rem; margin-top: 1rem; flex-wrap: wrap; }
+.abtn { border-radius: 8px; border: 1px solid #3a4056; background: #242836;
+        color: #e9eaf0; padding: 0.45rem 1rem; font-size: 0.9rem; cursor: pointer; }
+.abtn:hover { background: #2e3345; }
+.abtn.danger { border-color: #e05a5a66; color: #e59a9a; }
+.abtn:disabled { opacity: 0.45; cursor: default; }
+.msg { margin-top: 0.8rem; font-size: 0.85rem; color: #9aa0b2; min-height: 1.2em; }
+.msg.err { color: #e05a5a; }
+.note { color: #e2a83d; font-size: 0.85rem; margin-top: 0.6rem; }
+"""
+
+PAGE_JS = """
+const ENTRIES = __ENTRIES__;
+const overlay = document.getElementById('overlay');
+const panel = document.getElementById('panel');
+let currentId = null;
+
+function entry(id) { return ENTRIES[id]; }
+function esc(s) { const d = document.createElement('div'); d.textContent = s ?? ''; return d.innerHTML; }
+
+function openPanel(html) {
+  panel.innerHTML = html;
+  overlay.classList.remove('hidden');
+}
+function closePanel() { overlay.classList.add('hidden'); currentId = null; }
+overlay.addEventListener('click', e => { if (e.target === overlay) closePanel(); });
+document.addEventListener('keydown', e => { if (e.key === 'Escape') closePanel(); });
+
+function setDot(id, alive) {
+  const dot = document.querySelector(`li[data-id="${id}"] .dot`);
+  if (dot) dot.className = 'dot ' + (alive ? 'up' : 'down');
+  const st = document.querySelector(`li[data-id="${id}"] .state`);
+  if (st) st.textContent = alive ? 'uppe' : 'nere';
+}
+
+async function refreshStatus() {
+  try {
+    const r = await fetch('/api/status');
+    const data = await r.json();
+    for (const [id, s] of Object.entries(data.status)) setDot(id, s.alive);
+  } catch (e) { /* sidan kan ha startat om */ }
+}
+setInterval(refreshStatus, 10000);
+
+function actionMenu(id) {
+  const e = entry(id);
+  currentId = id;
+  const btns = [];
+  if (e.can_start) btns.push(`<button class="abtn" data-act="start">Starta</button>`);
+  if (e.can_stop) btns.push(`<button class="abtn danger" data-act="stop">Stoppa</button>`);
+  openPanel(`
+    <button class="close abtn" data-close>Stäng</button>
+    <h2>${esc(e.name)}</h2>
+    <p style="color:#9aa0b2;font-size:.9rem">${esc(e.desc)}</p>
+    <div class="actions">${btns.join('') ||
+      '<span style="color:#737a90;font-size:.85rem">Inga kontroller för den här posten.</span>'}</div>
+    ${e.note ? `<div class="note">${esc(e.note)}</div>` : ''}
+    <div class="msg" id="msg"></div>
+  `);
+  panel.querySelectorAll('[data-act]').forEach(b =>
+    b.addEventListener('click', () => runAction(id, b.dataset.act, b)));
+  panel.querySelectorAll('[data-close]').forEach(b =>
+    b.addEventListener('click', closePanel));
+}
+
+async function runAction(id, act, btn) {
+  const msg = panel.querySelector('#msg');
+  btn.disabled = true;
+  msg.className = 'msg'; msg.textContent = 'Kör ' + act + ' …';
+  try {
+    const r = await fetch('/api/action', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id, action: act }),
+    });
+    const data = await r.json();
+    msg.textContent = data.ok ? (data.detail + ' — ' + (data.alive ? 'tjänsten svarar.' : 'tjänsten svarar inte än.')) : ('Misslyckades: ' + data.detail);
+    msg.className = 'msg' + (data.ok ? '' : ' err');
+    refreshStatus();
+  } catch (e) {
+    msg.textContent = 'Fel: ' + e; msg.className = 'msg err';
+  }
+  btn.disabled = false;
+}
+
+function infoPanel(id) {
+  const e = entry(id);
+  currentId = id;
+  const rows = (e.info || []).map(([k, v]) =>
+    `<tr><td class="k">${esc(k)}</td><td class="v"><code>${esc(v)}</code></td></tr>`).join('');
+  const urlRow = e.url ? `<tr><td class="k">URL</td><td class="v"><a href="${esc(e.url)}">${esc(e.url)}</a></td></tr>` : '';
+  openPanel(`
+    <button class="close abtn" data-close>Stäng</button>
+    <h2>${esc(e.name)} <span class="port">— servering</span></h2>
+    <table>${urlRow}${rows}</table>
+    ${e.note ? `<div class="note">${esc(e.note)}</div>` : ''}
+  `);
+  panel.querySelectorAll('[data-close]').forEach(b =>
+    b.addEventListener('click', closePanel));
+}
+
+document.querySelectorAll('li[data-id]').forEach(li => {
+  const id = li.dataset.id;
+  const menu = li.querySelector('[data-menu]');
+  const info = li.querySelector('[data-info]');
+  if (menu) menu.addEventListener('click', () => actionMenu(id));
+  if (info) info.addEventListener('click', () => infoPanel(id));
+});
+refreshStatus();
+"""
+
+
+def render(entries, serve_error=None):
     rows = []
-    if error:
+    if serve_error:
         rows.append(
-            f'<p class="error">tailscale CLI svarade inte: {html.escape(str(error))}'
+            f'<p class="error">tailscale CLI svarade inte: {html.escape(str(serve_error))}'
             " — listan visar därför inget. (Tjänsten är uppe; sidan är det inte.)</p>"
         )
     else:
-        for port in ports:
-            name, desc = REGISTRY.get(port, (None, None))
-            if name is None:
-                name, desc = (
-                    "Okänd tjänst",
-                    f"proxy till 127.0.0.1:{port} — saknas i tailnet-index-registret",
+        for e in entries:
+            cls = "unknown" if not e["known"] else ""
+            dot = "up" if e["alive"] else ("unknown" if not e["known"] else "down")
+            state = "uppe" if e["alive"] else "nere"
+            port_html = f'<span class="port">:{e["port"]}</span>' if e["port"] else ""
+            buttons = ""
+            if e["known"]:
+                buttons = (
+                    '<span class="buttons">'
+                    '<button class="btn" data-menu title="Meny: start/stopp">=</button>'
+                    '<button class="btn" data-info title="Hur serveras den?">i</button>'
+                    "</span>"
                 )
-                cls = "unknown"
-            else:
-                cls = "known"
-            url = f"https://{host}:{port}/"
             rows.append(
-                f'<li class="{cls}"><a href="{url}">{html.escape(name)}</a>'
-                f'<span class="port">:{port}</span>'
-                f"<p>{html.escape(desc)}</p></li>"
+                f'<li class="{cls}" data-id="{html.escape(e["id"])}">'
+                f'<span class="dot {dot}" title="{html.escape(e.get("probe_detail", ""))}"></span>'
+                f'<span class="body"><span class="name-row">'
+                f'<a href="{html.escape(e.get("url") or "")}">{html.escape(e["name"])}</a>'
+                f"{port_html}</span>"
+                f"<p>{html.escape(e['desc'])}</p>"
+                f'<p class="state">{state}</p></span>'
+                f"{buttons}</li>"
             )
-        if not ports:
+        if not entries:
             rows.append("<p>Inga tjänster exponerade via tailscale serve.</p>")
     stamp = strftime("%Y-%m-%d %H:%M")
+    entries_json = json.dumps(
+        {e["id"]: e for e in entries}, ensure_ascii=False, default=str
+    )
+    js = PAGE_JS.replace("__ENTRIES__", entries_json)
     return f"""<!doctype html>
 <html lang="sv" data-theme="tailnet-dark">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Tailnet — {html.escape(host)}</title>
-<style>
-* {{ box-sizing: border-box; }}
-body {{ margin: 0; background: #0d0f14; color: #e9eaf0;
-       font-family: system-ui, -apple-system, "Segoe UI", sans-serif; }}
-main {{ max-width: 40rem; margin: 3rem auto; padding: 0 1rem; }}
-h1 {{ font-size: 1.3rem; margin: 0 0 0.2rem; }}
-.sub {{ color: #737a90; font-size: 0.85rem; margin: 0 0 1.5rem; }}
-ul {{ list-style: none; padding: 0; display: grid; gap: 0.6rem; }}
-li {{ background: #1c1f29; border: 1px solid #2b3040; border-radius: 8px;
-      padding: 0.7rem 0.9rem; }}
-li.unknown {{ border-color: #e2a83d55; }}
-a {{ color: #5b9dd9; font-weight: 600; font-size: 1.05rem;
-     text-decoration: none; }}
-a:hover {{ color: #79b3e8; }}
-.port {{ color: #737a90; font-size: 0.8rem; margin-left: 0.4rem; }}
-li p {{ margin: 0.2rem 0 0; color: #b4b8c8; font-size: 0.88rem; }}
-.error {{ color: #e05a5a; }}
-footer {{ margin-top: 2rem; color: #737a90; font-size: 0.75rem; }}
-</style>
+<title>Tailnet — {html.escape(HOST)}</title>
+<style>{PAGE_CSS}</style>
 </head>
 <body>
 <main>
 <h1>Tailnet — pika-miss-and-love-you</h1>
-<p class="sub">Projekt som går att nå via Tailscale (tailnet only).</p>
+<p class="sub">Projekt som går att nå via Tailscale (tailnet only). Grön punkt = svarar, röd = nere. <code>=</code> öppnar start/stopp, <code>i</code> visar hur projektet serveras.</p>
 <ul>
 {''.join(rows)}
 </ul>
-<footer>tailnet-index · portlistan läses live från <code>tailscale serve status</code> · {stamp}</footer>
+<footer>tailnet-index · portlistan läses live från <code>tailscale serve status</code> · status probas mot varje tjänst · {stamp}</footer>
 </main>
+<div id="overlay" class="overlay hidden"><div class="panel" id="panel"></div></div>
+<script>{js}</script>
 </body>
 </html>"""
 
 
+# cache för prober (sidan + /api/status delar 5 s)
+_probe_cache = {"ts": 0.0, "entries": None, "error": None}
+
+
+def cached_entries(max_age=5.0):
+    now = time.time()
+    if _probe_cache["entries"] is None or now - _probe_cache["ts"] > max_age:
+        try:
+            entries, err = collect_entries()
+            _probe_cache["entries"], _probe_cache["error"] = entries, err
+        except Exception as e:
+            _probe_cache["entries"], _probe_cache["error"] = [], e
+        _probe_cache["ts"] = now
+    return _probe_cache["entries"], _probe_cache["error"]
+
+
 class Handler(BaseHTTPRequestHandler):
+    def _json(self, obj, code=200):
+        body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Cache-Control", "no-cache")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
     def do_GET(self):
         if self.path == "/healthz":
             body = b"ok\n"
@@ -126,14 +728,19 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(body)
             return
+        if self.path == "/api/status":
+            entries, _ = cached_entries()
+            self._json({"status": {
+                e["id"]: {"alive": e["alive"], "detail": e.get("probe_detail")}
+                for e in entries
+            }})
+            return
         if self.path not in ("/", "/index.html"):
             self.send_response(404)
             self.end_headers()
             return
-        try:
-            body = render(served_ports()).encode("utf-8")
-        except Exception as e:  # CLI nere/ändrad: visa fel, dölj inget tyst
-            body = render([], error=e).encode("utf-8")
+        entries, err = cached_entries()
+        body = render(entries, serve_error=err).encode("utf-8")
         self.send_response(200)
         self.send_header("Content-Type", "text/html; charset=utf-8")
         self.send_header("Cache-Control", "no-cache")
@@ -141,14 +748,54 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def do_POST(self):
+        if self.path != "/api/action":
+            self.send_response(404)
+            self.end_headers()
+            return
+        # Same-origin: anropande sida måste vara den här (tailnet-domen
+        # eller lokal testlyssning). Skyddar mot andra sajters fetch-CALLs.
+        origin = self.headers.get("Origin", "")
+        allowed = {
+            f"https://{HOST}",
+            f"http://127.0.0.1:{LOCAL_PORT}",
+            f"http://localhost:{LOCAL_PORT}",
+        }
+        if origin not in allowed:
+            self._json({"ok": False, "detail": "origin ej tillåten"}, code=403)
+            return
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+            req = json.loads(self.rfile.read(length) or b"{}")
+            entry_id, action = str(req.get("id")), req.get("action")
+            if action not in ("start", "stop"):
+                raise ValueError("action måste vara start|stop")
+        except Exception as e:
+            self._json({"ok": False, "detail": f"felaktig begäran: {e}"}, code=400)
+            return
+        entries, _ = cached_entries()
+        entry = next((e for e in entries if e["id"] == entry_id), None)
+        if entry is None or not entry["known"]:
+            self._json({"ok": False, "detail": "okänd post"}, code=404)
+            return
+        ok, detail = do_action(entry, action)
+        if ok:  # ge tjänsten en chans att komma upp/ner innan vi probas
+            time.sleep(2.0)
+            alive, pdetail = probe(entry, timeout=2.0)
+            entry["alive"], entry["probe_detail"] = alive, pdetail
+        self._json({"ok": ok, "detail": detail,
+                    "alive": entry["alive"] if ok else None})
+
     def log_message(self, fmt, *args):
         sys.stderr.write("[tailnet-index] %s\n" % (fmt % args))
 
 
 def main():
-    port = 4430
+    global LOCAL_PORT
+    port = LOCAL_PORT
     if len(sys.argv) > 1:
         port = int(sys.argv[1])
+        LOCAL_PORT = port
     server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
     print(f"[tailnet-index] lyssnar på 127.0.0.1:{port}")
     server.serve_forever()
