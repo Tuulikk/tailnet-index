@@ -471,11 +471,64 @@ def do_action(entry, action):
 
 # ------------------------------------------------------------------ vy
 
+# Alla portnummer registret känner till — används av privacy-maskningen.
+ALL_PORTS = ({int(k) for k in REGISTRY if k.isdigit()}
+             | {c["port"] for c in DIRECT.values() if c.get("port")})
+
+# Värden som innehåller en port (":9300", fristående "9410") eller en URL.
+_SENSITIVE_RE = re.compile(r":\d{2,5}\b|^https?://")
+
+
+def _sensitive(value):
+    value = str(value)
+    if _SENSITIVE_RE.search(value):
+        return True
+    return any(re.search(rf"\b{p}\b", value) for p in ALL_PORTS)
+
+
+def public_entries(entries, privacy):
+    """Posterna som renderas och bäddas in i sidan.
+
+    I privacy-läge nollställs URL/port/detalj och info-rader med
+    känsligt innehåll byts mot platshållare. Detta är DÄRMED samma data
+    som JS:en och kopieringsknapparna ser — de kan aldrig kopiera något
+    som inte renderas.
+    """
+    if not privacy:
+        return entries
+    out = []
+    for e in entries:
+        e = dict(e)
+        e["url"] = None
+        e["port"] = None
+        e["probe_detail"] = ""
+        # Kontrolluppgifter (argv/pid-mekanik) behövs inte av JS:en —
+        # /api/action slår upp dem server-side via id. Inbäddade här
+        # skulle de läcka portar i privacy-läge.
+        e.pop("controls", None)
+        e.pop("start_cmd", None)
+        e.pop("stop_cmd", None)
+        if not e["known"]:
+            e["desc"] = "okänd proxy — detaljer dolda i privacy-läge"
+        e["info"] = [
+            (k, "••• (dolt i privacy-läge)" if _sensitive(v) else v)
+            for k, v in e.get("info", [])
+        ]
+        out.append(e)
+    return out
+
+
 PAGE_CSS = """
 * { box-sizing: border-box; }
 body { margin: 0; background: #0d0f14; color: #e9eaf0;
        font-family: system-ui, -apple-system, "Segoe UI", sans-serif; }
 main { max-width: 44rem; margin: 3rem auto; padding: 0 1rem; }
+.top-row { display: flex; align-items: flex-start; justify-content: space-between;
+           gap: 0.8rem; flex-wrap: wrap; }
+.topbtns { display: flex; gap: 0.4rem; flex: none; margin-top: 0.15rem; }
+.btn.top { width: auto; height: 30px; padding: 0 0.75rem; font-size: 0.82rem;
+           border-radius: 999px; white-space: nowrap; }
+.btn.top.active { background: #3a2f1e; border-color: #e2a83d66; color: #e2a83d; }
 h1 { font-size: 1.3rem; margin: 0 0 0.2rem; }
 .sub { color: #737a90; font-size: 0.85rem; margin: 0 0 1.5rem; }
 ul { list-style: none; padding: 0; display: grid; gap: 0.6rem; }
@@ -503,6 +556,11 @@ a:hover { color: #79b3e8; }
 .btn:hover { background: #2e3345; color: #fff; }
 .error { color: #e05a5a; }
 footer { margin-top: 2rem; color: #737a90; font-size: 0.75rem; }
+.name { color: #5b9dd9; font-weight: 600; font-size: 1.05rem; }
+@media (min-width: 56rem) {
+  main { max-width: 74rem; }
+  ul { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
 /* overlays */
 .overlay { position: fixed; inset: 0; background: #0d0f14cc;
            display: flex; align-items: center; justify-content: center;
@@ -533,6 +591,7 @@ footer { margin-top: 2rem; color: #737a90; font-size: 0.75rem; }
 
 PAGE_JS = """
 const ENTRIES = __ENTRIES__;
+const PRIVACY = __PRIVACY__;
 const overlay = document.getElementById('overlay');
 const panel = document.getElementById('panel');
 let currentId = null;
@@ -548,6 +607,48 @@ function closePanel() { overlay.classList.add('hidden'); currentId = null; }
 overlay.addEventListener('click', e => { if (e.target === overlay) closePanel(); });
 document.addEventListener('keydown', e => { if (e.key === 'Escape') closePanel(); });
 
+/* ---- privacy-läge: togglar cookie och laddar om; servern maskar då
+   alla känsliga värden (portar/URL:er) i HTML, ENTRIES och /api/status ---- */
+const pbtn = document.getElementById('privacy-toggle');
+pbtn.textContent = PRIVACY ? '🙈 Privacy: på' : '👁 Privacy: av';
+pbtn.classList.toggle('active', PRIVACY);
+pbtn.addEventListener('click', () => {
+  document.cookie = 'privacy=' + (PRIVACY ? '0' : '1') +
+    '; Max-Age=31536000; SameSite=Strict; path=/';
+  location.reload();
+});
+
+/* ---- kopiering: läser ENDAST från ENTRIES. I privacy-läge är ENTRIES
+   maskad av servern — kopiering kan därmed aldrig ut data som inte
+   renderas. ---- */
+async function copyText(text, btn) {
+  const old = btn.textContent;
+  const restore = msg => { btn.textContent = msg;
+                           setTimeout(() => { btn.textContent = old; }, 1500); };
+  try { await navigator.clipboard.writeText(text); restore('✓ Kopierat'); return; }
+  catch (e) { /* ingen clipboard-åtkomst — fallback nedan */ }
+  try {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    document.body.appendChild(ta);
+    ta.select();
+    document.execCommand('copy');
+    ta.remove();
+    restore('✓ Kopierat');
+  } catch (e) { restore('✗ Misslyckades'); }
+}
+
+function listText() {
+  return Object.values(ENTRIES).map(e =>
+    `${e.name}${e.port ? ' (:' + e.port + ')' : ''}` +
+    `${e.url ? ' — ' + e.url : ''} — ${e.alive ? 'uppe' : 'nere'}`
+  ).join('\\n');
+}
+document.getElementById('copy-all').addEventListener('click', function () {
+  copyText(listText(), this);
+});
+
+/* ---- status ---- */
 function setDot(id, alive) {
   const dot = document.querySelector(`li[data-id="${id}"] .dot`);
   if (dot) dot.className = 'dot ' + (alive ? 'up' : 'down');
@@ -564,6 +665,7 @@ async function refreshStatus() {
 }
 setInterval(refreshStatus, 10000);
 
+/* ---- "=" -meny ---- */
 function actionMenu(id) {
   const e = entry(id);
   currentId = id;
@@ -605,6 +707,15 @@ async function runAction(id, act, btn) {
   btn.disabled = false;
 }
 
+/* ---- (i) — serveringsinfo ---- */
+function infoText(e) {
+  const lines = [e.name];
+  if (e.url) lines.push('URL: ' + e.url);
+  for (const [k, v] of (e.info || [])) lines.push(k + ': ' + v);
+  if (e.note) lines.push('Not: ' + e.note);
+  return lines.join('\\n');
+}
+
 function infoPanel(id) {
   const e = entry(id);
   currentId = id;
@@ -616,9 +727,12 @@ function infoPanel(id) {
     <h2>${esc(e.name)} <span class="port">— servering</span></h2>
     <table>${urlRow}${rows}</table>
     ${e.note ? `<div class="note">${esc(e.note)}</div>` : ''}
+    <div class="actions"><button class="abtn" data-copyinfo>Kopiera info</button></div>
   `);
   panel.querySelectorAll('[data-close]').forEach(b =>
     b.addEventListener('click', closePanel));
+  panel.querySelectorAll('[data-copyinfo]').forEach(b =>
+    b.addEventListener('click', () => copyText(infoText(e), b)));
 }
 
 document.querySelectorAll('li[data-id]').forEach(li => {
@@ -632,7 +746,8 @@ refreshStatus();
 """
 
 
-def render(entries, serve_error=None):
+def render(entries, serve_error=None, privacy=False):
+    entries = public_entries(entries, privacy)
     rows = []
     if serve_error:
         rows.append(
@@ -645,6 +760,12 @@ def render(entries, serve_error=None):
             dot = "up" if e["alive"] else ("unknown" if not e["known"] else "down")
             state = "uppe" if e["alive"] else "nere"
             port_html = f'<span class="port">:{e["port"]}</span>' if e["port"] else ""
+            url = e.get("url")
+            name_html = (
+                f'<a href="{html.escape(url)}">{html.escape(e["name"])}</a>'
+                if url else
+                f'<span class="name">{html.escape(e["name"])}</span>'
+            )
             buttons = ""
             if e["known"]:
                 buttons = (
@@ -657,7 +778,7 @@ def render(entries, serve_error=None):
                 f'<li class="{cls}" data-id="{html.escape(e["id"])}">'
                 f'<span class="dot {dot}" title="{html.escape(e.get("probe_detail", ""))}"></span>'
                 f'<span class="body"><span class="name-row">'
-                f'<a href="{html.escape(e.get("url") or "")}">{html.escape(e["name"])}</a>'
+                f'{name_html}'
                 f"{port_html}</span>"
                 f"<p>{html.escape(e['desc'])}</p>"
                 f'<p class="state">{state}</p></span>'
@@ -669,7 +790,9 @@ def render(entries, serve_error=None):
     entries_json = json.dumps(
         {e["id"]: e for e in entries}, ensure_ascii=False, default=str
     )
-    js = PAGE_JS.replace("__ENTRIES__", entries_json)
+    js = (PAGE_JS
+          .replace("__ENTRIES__", entries_json)
+          .replace("__PRIVACY__", "true" if privacy else "false"))
     return f"""<!doctype html>
 <html lang="sv" data-theme="tailnet-dark">
 <head>
@@ -680,8 +803,16 @@ def render(entries, serve_error=None):
 </head>
 <body>
 <main>
+<div class="top-row">
+<div>
 <h1>Tailnet — pika-miss-and-love-you</h1>
 <p class="sub">Projekt som går att nå via Tailscale (tailnet only). Grön punkt = svarar, röd = nere. <code>=</code> öppnar start/stopp, <code>i</code> visar hur projektet serveras.</p>
+</div>
+<span class="topbtns">
+<button class="btn top" id="copy-all" title="Kopiera listan som text">⧉ Kopiera lista</button>
+<button class="btn top" id="privacy-toggle" title="Visa upp sidan utan portar och URL:er">Privacy</button>
+</span>
+</div>
 <ul>
 {''.join(rows)}
 </ul>
@@ -710,6 +841,12 @@ def cached_entries(max_age=5.0):
 
 
 class Handler(BaseHTTPRequestHandler):
+    def privacy_on(self):
+        """Privacy-läge styrs av cookie (sätts av sidans toggle-knapp)."""
+        cookie = self.headers.get("Cookie", "")
+        return any(p.strip() == "privacy=1"
+                   for p in cookie.split(";") if p.strip())
+
     def _json(self, obj, code=200):
         body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
         self.send_response(code)
@@ -730,8 +867,11 @@ class Handler(BaseHTTPRequestHandler):
             return
         if self.path == "/api/status":
             entries, _ = cached_entries()
+            privacy = self.privacy_on()
             self._json({"status": {
-                e["id"]: {"alive": e["alive"], "detail": e.get("probe_detail")}
+                e["id"]: {"alive": e["alive"],
+                          **({} if privacy else
+                             {"detail": e.get("probe_detail")})}
                 for e in entries
             }})
             return
@@ -740,7 +880,8 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             return
         entries, err = cached_entries()
-        body = render(entries, serve_error=err).encode("utf-8")
+        body = render(entries, serve_error=err,
+                      privacy=self.privacy_on()).encode("utf-8")
         self.send_response(200)
         self.send_header("Content-Type", "text/html; charset=utf-8")
         self.send_header("Cache-Control", "no-cache")

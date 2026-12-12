@@ -2,7 +2,9 @@
 
 Rotsidan för maskinens tailnet: **https://pika-miss-and-love-you.ilish-pollux.ts.net/**
 — index + kontrollpanel över projekt som går att nå via Tailscale, med
-status (grön/röd punkt), start/stopp-meny (`=`) och serveringsinfo (`i`).
+status (grön/röd punkt), start/stopp-meny (`=`), serveringsinfo (`i`),
+kopieringsknappar och privacy-läge. Listan visas i två kolumner när
+skärmen rymmer dem.
 
 ## Varför
 
@@ -36,7 +38,17 @@ visar om de lever och låter dig starta dem som är nere.
   samordning; Cockpit — systemenhet kräver root; PolyStrata — okänd
   ägare) får ingen meny, bara `(i)` med förklaring.
 - **`(i)`** visar hur projektet serveras: URL, mekanism, serve-/start-/
-  stopp-kommandon, projektmapp och notiser.
+  stopp-kommandon, projektmapp och notiser. Knappen **"⧉ Kopiera
+  lista"** kopierar hela listan som text och **"Kopiera info"** i
+  `(i)`-overlayt kopierar den posten.
+- **Privacy-läge**: knappen "Privacy" togglar en cookie och laddar om —
+  servern maskar då portar och URL:er överallt: i listan (namnen blir
+  oklickbara), i `(i)`-overlayn (känsliga värden → `•••`), i den
+  inbäddade JSON:en och i `/api/status`. Kopieringsknapparna läser samma
+  maskade data, så de kan aldrig kopiera något som inte renderas.
+  Regeln: maska värden som innehåller en port (`:9300` eller
+  fristående `9410`) eller en URL — se `public_entries()`.
+- **Två kolumner** på skärmar ≥ 56 rem (`@media`-fråga; enkolumns nedan).
 - CLI-vägen: ny loopback-tjänst = `tailscale serve --bg --https=<port>
   http://127.0.0.1:<port>` + port i `REGISTRY` +
   `systemctl --user restart tailnet-index`. Ny direkt-tjänst = post i
