@@ -44,12 +44,15 @@ visar om de lever och låter dig starta dem som är nere.
 - **Privacy-läge**: knappen "Privacy" är en länk (`/privacy/on|off`) som
   servern svarar med `Set-Cookie` + redirect på — ingen JS-cookie behövs
   (JS-cookies kan vägra på `<device>.ts.net`-domäner). Servern maskar då
-  portar och URL:er överallt: i listan (namnen blir oklickbara), i
-  `(i)`-overlayn (känsliga värden → `•••`), i den
-  inbäddade JSON:en och i `/api/status`. Kopieringsknapparna läser samma
-  maskade data, så de kan aldrig kopiera något som inte renderas.
-  Regeln: maska värden som innehåller en port (`:9300` eller
-  fristående `9410`) eller en URL — se `public_entries()`.
+  allt utom namn, kategori och status: beskrivningen ersätts av postens
+  `kind`-kategori (t.ex. "Webb-app", "AI-server (auth)"), hostname tas
+  bort ur rubriken, notiser blir "notis dold (driftinformation)" och
+  varje `(i)`-rad ersätts av VAD VÄRDET ÄR — "dolt kommando — Starta
+  finns i menyn", "serveras via tailscale serve-proxy (adress dold)",
+  "dold sökväg — lokal projektmapp" (se `_INFO_REPLACEMENTS`). Vyn blir
+  en förmågevy: vad man kan göra syns, detaljerna gör inte det.
+  Kopieringsknapparna läser samma maskade data, så de kan aldrig
+  kopiera något som inte renderas.
 - **Två kolumner** på skärmar ≥ 56 rem (`@media`-fråga; enkolumns nedan).
 - CLI-vägen: ny loopback-tjänst = `tailscale serve --bg --https=<port>
   http://127.0.0.1:<port>` + port i `REGISTRY` +

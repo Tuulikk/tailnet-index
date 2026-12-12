@@ -62,11 +62,13 @@ MOTOR2 = "/home/tuulikk/.cargo/bin/motor2"
 REGISTRY = {
     "5055": {
         "name": "Torsk",
+        "kind": "Webb-app",
         "desc": "Fråge- och svarsmotor (GEDE UI)",
         "unit": "torsk-server.service",
     },
     "8080": {
         "name": "PolyStrata",
+        "kind": "API-tjänst",
         "desc": "LLM-strata-API (OpenAI-kompatibelt)",
         "note": "Web-servern körs som fristående python-process (ej systemd); "
                 "polystrata-ornith/-strata-units är modell-servrarna. Startas "
@@ -74,11 +76,13 @@ REGISTRY = {
     },
     "8504": {
         "name": "PI WEB",
+        "kind": "Webb-app",
         "desc": "PI WEB-app",
         "unit": "pi-web.service",
     },
     "9300": {
         "name": "Motor2 — prod",
+        "kind": "AI-server (auth)",
         "desc": "AI-assistentserver, skarp miljö (auth krävs)",
         "start": [MOTOR2, "up", "prod"],
         "stop": [MOTOR2, "stop", "prod"],
@@ -86,11 +90,13 @@ REGISTRY = {
     },
     "9530": {
         "name": "GnawPlanner",
+        "kind": "Webb-app",
         "desc": "Personlig planering — dag/vecka/månad",
         "unit": "gnawplanner.service",
     },
     "9630": {
         "name": "GnawRelay",
+        "kind": "Samordningstjänst",
         "desc": "Samordningsserver — board, ärenden, regler",
         "note": "Agentmiljöns samordningsserver: startas/stoppas av "
                 "agent-sessionerna själva. Stoppa inte härifrån — pågående "
@@ -98,6 +104,7 @@ REGISTRY = {
     },
     "8001": {
         "name": "Worlds on Paper",
+        "kind": "Statisk sajt",
         "desc": "Statisk sajt (builder/output)",
         "start": ["/usr/bin/python3", "-m", "http.server",
                   "--bind", "127.0.0.1",
@@ -111,6 +118,7 @@ REGISTRY = {
     },
     "8094": {
         "name": "Kindi-status",
+        "kind": "Statussida",
         "desc": "Live-översikt för kindi-bonsai",
         "unit": "kindi-status.service",
         "repo": "/mnt/secret-stash2/Drive/dev/Gnaw-Software/kindi-status",
@@ -129,6 +137,7 @@ REGISTRY = {
 DIRECT = {
     "motor2-test": {
         "name": "Motor2 — test",
+        "kind": "AI-server (auth)",
         "desc": "AI-assistentserver, testmiljö (auth krävs)",
         "port": 9301,
         "start": [MOTOR2, "up", "test"],
@@ -139,6 +148,7 @@ DIRECT = {
     },
     "jobseeker": {
         "name": "Jobseeker Web",
+        "kind": "Webb-app (auth)",
         "desc": "Jobseeker webbserver (arbetsök-data, lösenordsskyddad)",
         "port": 9410,
         "start": ["/usr/bin/bash", "run_jobseeker_server.sh"],
@@ -151,6 +161,7 @@ DIRECT = {
     },
     "opencode": {
         "name": "OpenCode",
+        "kind": "Agent-miljö",
         "desc": "Agent-harness (server + web-UI), gemensam CPU-budget",
         "url_state": OPENCODE_STATE,
         "unit": "opencode-agent.service",
@@ -162,6 +173,7 @@ DIRECT = {
     },
     "cockpit": {
         "name": "Cockpit",
+        "kind": "Admin-gränssnitt",
         "desc": "Serveradministration i webbläsaren (inloggning med systemkonto)",
         "port": 9090,
         "scheme": "https",
@@ -301,6 +313,7 @@ def collect_entries(force=False):
         if conf is None:
             entry = {
                 "id": pid, "port": port, "name": "Okänd tjänst",
+                "kind": "okänd typ",
                 "desc": f"proxy till 127.0.0.1:{port} — saknas i registret",
                 "served": port in live, "known": False,
                 "note": "Uppdatera REGISTRY i tailnet-index.py.",
@@ -308,6 +321,7 @@ def collect_entries(force=False):
         else:
             entry = {
                 "id": pid, "port": port, "name": conf["name"],
+                "kind": conf.get("kind", ""),
                 "desc": conf["desc"], "served": port in live, "known": True,
                 "note": conf.get("note"),
             }
@@ -320,6 +334,7 @@ def collect_entries(force=False):
     for did, conf in DIRECT.items():
         entry = {
             "id": did, "name": conf["name"],
+            "kind": conf.get("kind", ""),
             "desc": conf["desc"], "served": False, "known": True,
             "note": conf.get("note"),
         }
@@ -471,49 +486,60 @@ def do_action(entry, action):
 
 # ------------------------------------------------------------------ vy
 
-# Alla portnummer registret känner till — används av privacy-maskningen.
-ALL_PORTS = ({int(k) for k in REGISTRY if k.isdigit()}
-             | {c["port"] for c in DIRECT.values() if c.get("port")})
-
-# Värden som innehåller en port (":9300", fristående "9410") eller en URL.
-_SENSITIVE_RE = re.compile(r":\d{2,5}\b|^https?://")
-
-
-def _sensitive(value):
-    value = str(value)
-    if _SENSITIVE_RE.search(value):
-        return True
-    return any(re.search(rf"\b{p}\b", value) for p in ALL_PORTS)
+# Privacy-läge: varje dold uppgift ersätts av VAD DEN ÄR — radens
+# etikett finns kvar och platshållaren säger vilken roll värdet spelar,
+# så att översikten förblir lika begriplig som med rådata (ibland
+# tydligare: förmågorna syns, detaljerna gör inte det).
+_INFO_REPLACEMENTS = {
+    "Systemd-unit": "dold unit — start/stopp via menyn",
+    "Projekt": "dold sökväg — lokal projektmapp",
+    "Projektmapp": "dold sökväg — arbetskatalog vid start",
+    "Start": "dolt kommando — Starta finns i menyn",
+    "Stopp": "dolt kommando — Stoppa finns i menyn",
+    "Serve-kommando": "dolt kommando — serve-proxy:n är aktiv",
+    "URL-källa": "dold källfil — URL:en läses live",
+}
 
 
 def public_entries(entries, privacy):
     """Posterna som renderas och bäddas in i sidan.
 
-    I privacy-läge nollställs URL/port/detalj och info-rader med
-    känsligt innehåll byts mot platshållare. Detta är DÄRMED samma data
-    som JS:en och kopieringsknapparna ser — de kan aldrig kopiera något
-    som inte renderas.
+    I privacy-läge syns bara namn + kategori + status: URL/port
+    nollställs, beskrivningen ersätts av postens icke-känsliga kategori
+    (kind), notisen av en generisk platshållare och varje info-rad av
+    vad värdet spelar för roll (se _INFO_REPLACEMENTS). Detta är DÄRMED
+    samma data som JS:en och kopieringsknapparna ser — de kan aldrig
+    kopiera något som inte renderas.
     """
     if not privacy:
         return entries
     out = []
     for e in entries:
         e = dict(e)
+        url_finns = bool(e.get("url"))
         e["url"] = None
         e["port"] = None
         e["probe_detail"] = ""
+        e["desc"] = e.get("kind") or ""
+        e["note"] = "notis dold (driftinformation)" if e.get("note") else None
         # Kontrolluppgifter (argv/pid-mekanik) behövs inte av JS:en —
         # /api/action slår upp dem server-side via id. Inbäddade här
         # skulle de läcka portar i privacy-läge.
         e.pop("controls", None)
         e.pop("start_cmd", None)
         e.pop("stop_cmd", None)
-        if not e["known"]:
-            e["desc"] = "okänd proxy — detaljer dolda i privacy-läge"
-        e["info"] = [
-            (k, "••• (dolt i privacy-läge)" if _sensitive(v) else v)
-            for k, v in e.get("info", [])
-        ]
+        info = []
+        if url_finns:
+            info.append(("URL", "dold länk — nås via tailnet"))
+        for k, _v in e.get("info", []):
+            if k == "Mekanism":
+                v = ("serveras via tailscale serve-proxy (adress dold)"
+                     if e.get("served") else
+                     "nås direkt på tailnet (adress dold)")
+            else:
+                v = _INFO_REPLACEMENTS.get(k, "dold detalj")
+            info.append((k, v))
+        e["info"] = info
         out.append(e)
     return out
 
@@ -669,7 +695,7 @@ function actionMenu(id) {
   openPanel(`
     <button class="close abtn" data-close>Stäng</button>
     <h2>${esc(e.name)}</h2>
-    <p style="color:#9aa0b2;font-size:.9rem">${esc(e.desc)}</p>
+    ${e.desc ? `<p style="color:#9aa0b2;font-size:.9rem">${esc(e.desc)}</p>` : ''}
     <div class="actions">${btns.join('') ||
       '<span style="color:#737a90;font-size:.85rem">Inga kontroller för den här posten.</span>'}</div>
     ${e.note ? `<div class="note">${esc(e.note)}</div>` : ''}
@@ -721,6 +747,8 @@ function infoPanel(id) {
     <h2>${esc(e.name)} <span class="port">— servering</span></h2>
     <table>${urlRow}${rows}</table>
     ${e.note ? `<div class="note">${esc(e.note)}</div>` : ''}
+    ${(e.info || []).some(([k, v]) => /dol[dt]/.test(String(v))) ?
+      `<div class="note">Känsliga detaljer är dolda (privacy) — slå av Privacy för att se dem.</div>` : ''}
     <div class="actions"><button class="abtn" data-copyinfo>Kopiera info</button></div>
   `);
   panel.querySelectorAll('[data-close]').forEach(b =>
@@ -760,6 +788,8 @@ def render(entries, serve_error=None, privacy=False):
                 if url else
                 f'<span class="name">{html.escape(e["name"])}</span>'
             )
+            desc_html = (f"<p>{html.escape(e['desc'])}</p>"
+                         if e.get("desc") else "")
             buttons = ""
             if e["known"]:
                 buttons = (
@@ -774,13 +804,14 @@ def render(entries, serve_error=None, privacy=False):
                 f'<span class="body"><span class="name-row">'
                 f'{name_html}'
                 f"{port_html}</span>"
-                f"<p>{html.escape(e['desc'])}</p>"
+                f"{desc_html}"
                 f'<p class="state">{state}</p></span>'
                 f"{buttons}</li>"
             )
         if not entries:
             rows.append("<p>Inga tjänster exponerade via tailscale serve.</p>")
     stamp = strftime("%Y-%m-%d %H:%M")
+    host_html = "" if privacy else " — " + html.escape(HOST)
     entries_json = json.dumps(
         {e["id"]: e for e in entries}, ensure_ascii=False, default=str
     )
@@ -796,14 +827,14 @@ def render(entries, serve_error=None, privacy=False):
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Tailnet — {html.escape(HOST)}</title>
+<title>Tailnet{host_html}</title>
 <style>{PAGE_CSS}</style>
 </head>
 <body>
 <main>
 <div class="top-row">
 <div>
-<h1>Tailnet — pika-miss-and-love-you</h1>
+<h1>Tailnet{host_html}</h1>
 <p class="sub">Projekt som går att nå via Tailscale (tailnet only). Grön punkt = svarar, röd = nere. <code>=</code> öppnar start/stopp, <code>i</code> visar hur projektet serveras.</p>
 </div>
 <span class="topbtns">
