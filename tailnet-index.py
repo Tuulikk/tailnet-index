@@ -1122,18 +1122,18 @@ document.getElementById('copy-all').addEventListener('click', function () {
 });
 
 /* ---- status ---- */
-function setDot(id, alive) {
+function setDot(id, alive, state) {
   const dot = document.querySelector(`li[data-id="${id}"] .dot`);
   if (dot) dot.className = 'dot ' + (alive ? 'up' : 'down');
   const st = document.querySelector(`li[data-id="${id}"] .state`);
-  if (st) st.textContent = alive ? 'uppe' : 'nere';
+  if (st) st.textContent = state || (alive ? 'uppe' : 'nere');
 }
 
 async function refreshStatus() {
   try {
     const r = await fetch('/api/status');
     const data = await r.json();
-    for (const [id, s] of Object.entries(data.status)) setDot(id, s.alive);
+    for (const [id, s] of Object.entries(data.status)) setDot(id, s.alive, s.state);
   } catch (e) { /* sidan kan ha startat om */ }
 }
 setInterval(refreshStatus, 10000);
@@ -1376,6 +1376,18 @@ def apply_view(entries, mode):
     return entries
 
 
+def state_line(entry):
+    """Statusradens text: uppe/nere + upptid eller nere-sedan.
+    En enda källa — renderingen OCH /api/status använder den, så
+    JS-pollern aldrig skriver över upptiden med bar text."""
+    state = "uppe" if entry["alive"] else "nere"
+    if entry.get("uptime"):
+        state += " · " + entry["uptime"]
+    elif entry.get("down_since"):
+        state += " · sedan " + entry["down_since"]
+    return state
+
+
 def render(entries, serve_error=None, mode="real"):
     rows = []
     if serve_error:
@@ -1387,11 +1399,7 @@ def render(entries, serve_error=None, mode="real"):
         for e in entries:
             cls = "unknown" if not e["known"] else ""
             dot = "up" if e["alive"] else ("unknown" if not e["known"] else "down")
-            state = "uppe" if e["alive"] else "nere"
-            if e.get("uptime"):
-                state += " · " + e["uptime"]
-            elif e.get("down_since"):
-                state += " · sedan " + e["down_since"]
+            state = state_line(e)
             port_html = f'<span class="port">:{e["port"]}</span>' if e["port"] else ""
             url = e.get("url")
             name_html = (
@@ -1677,6 +1685,7 @@ class Handler(BaseHTTPRequestHandler):
             view = apply_view(entries, mode)
             self._json({"status": {
                 e["id"]: {"alive": e["alive"],
+                          "state": state_line(e),
                           **({} if mode in ("privacy", "example1")
                              else {"detail": e.get("probe_detail")})}
                 for e in view
