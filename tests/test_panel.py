@@ -8,6 +8,7 @@ Kör: python3 -m unittest discover -s tests -v
 import importlib.util
 import json
 import os
+import sys
 import shutil
 import tempfile
 import threading
@@ -20,6 +21,12 @@ from http.server import ThreadingHTTPServer
 class QuietServer(ThreadingHTTPServer):
     request_queue_size = 64   # panelen probar sin egen testserver i burst
     daemon_threads = True
+
+    def handle_error(self, request, client_address):
+        exc = sys.exc_info()[1]
+        if isinstance(exc, (BrokenPipeError, ConnectionResetError)):
+            return  # klienten stängde innan svaret var skrivet — harmlöst
+        super().handle_error(request, client_address)
 
 PANEL = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
                      "tailnet-index.py")
@@ -44,6 +51,7 @@ def boot(tmp, exposure="tailscale", token="", registry=None):
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
 
+    mod.serve_ports = lambda: []  # hermetiskt: ingen riktig CLI i tester
     server = QuietServer(("127.0.0.1", 0), mod.Handler)
     mod.Handler.log_message = lambda *a, **k: None  # ingen stderr i test
     port = server.server_address[1]
@@ -54,6 +62,15 @@ def boot(tmp, exposure="tailscale", token="", registry=None):
         mod.reload_registry()
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
+    import time as _time
+    for _ in range(50):
+        try:
+            with urllib.request.urlopen(
+                    f"http://127.0.0.1:{port}/healthz", timeout=0.5) as r:
+                if r.status == 200:
+                    break
+        except Exception:
+            _time.sleep(0.05)
     return mod, server, port
 
 
@@ -189,6 +206,25 @@ class TestControl(Base):
         self.assertEqual(code, 403)
         self.assertFalse(data["ok"])
 
+    def test_conflicting_start_refused_while_sibling_alive(self):
+        mod, port = self.boot()
+        reg = self.registry(port)
+        reg["registry"]["9999"] = {
+            "name": "Konfliktposten", "kind": "Webb-app",
+            "desc": "Får inte gå samtidigt som huvudposten",
+            "conflicts_with": [str(port)]}
+        with open(os.path.join(self.tmp, "registry.json"), "w",
+                  encoding="utf-8") as f:
+            json.dump(reg, f, ensure_ascii=False)
+        mod.reload_registry()
+        code, data = post(
+            f"http://127.0.0.1:{port}/api/action",
+            origin=f"http://127.0.0.1:{port}",
+            payload={"id": "9999", "action": "start"})
+        self.assertEqual(code, 200)
+        self.assertFalse(data["ok"])
+        self.assertIn("bara en åt gången", data["detail"])
+
     def test_action_allowed_in_real_mode_reports_result(self):
         mod, port = self.boot()
         # stop_port utan lyssnare → okänd post går inte; direktposten HAR
@@ -218,7 +254,7 @@ class TestAgentContext(Base):
 
 class TestSetup(Base):
     def test_setup_shows_diagnosis_rows(self):
-        mod, port = self.boot()
+        mod, port = self.boot(exposure="local")  # lokal: ingen riktig CLI
         _, body = self.get(port, "/setup")
         self.assertIn("systemd user-unit", body)
         self.assertIn("Linger", body)
@@ -249,8 +285,7 @@ class TestToken(Base):
         mod, server, port = boot(self.tmp, token="sekret123")
         self.addCleanup(server.shutdown)
         self.addCleanup(server.server_close)
-        thread = threading.Thread(target=server.serve_forever, daemon=True)
-        thread.start()
+        # (boot() har redan startat servern och väntat på att den svarar)
         # /healthz är öppen
         self.assertEqual(self.get(port, "/healthz")[0], 200)
         # sida utan token → redirect till /login (urllib följer den)

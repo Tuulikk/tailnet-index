@@ -477,6 +477,7 @@ def _add_controls(entry, conf, port):
         "port": port,
         "cwd": conf.get("cwd"),
     }
+    entry["conflicts_with"] = conf.get("conflicts_with", [])
     entry["start_cmd"] = start_cmd
     entry["stop_cmd"] = stop_cmd
 
@@ -1630,16 +1631,28 @@ def render_notice(text):
 
 # cache för prober (sidan + /api/status delar 5 s)
 _probe_cache = {"ts": 0.0, "entries": None, "error": None}
+# Insamlingsspärr — se cached_entries(): förhindrar att en prob som
+# träffar en sida som själv samlar startar en ny insamling (loop).
+_collecting = {"active": False}
 
 
 def cached_entries(max_age=5.0):
     now = time.time()
     if _probe_cache["entries"] is None or now - _probe_cache["ts"] > max_age:
+        if _collecting["active"]:
+            # En insamling pågår redan — den som ringer (t.ex. en prob som
+            # träffar en sida som själv samlar) får den gamla listan i
+            # stället för att starta en ny; annars exponerar sig proben
+            # själv och timed outar.
+            return _probe_cache["entries"] or [], _probe_cache["error"]
+        _collecting["active"] = True
         try:
             entries, err = collect_entries()
             _probe_cache["entries"], _probe_cache["error"] = entries, err
         except Exception as e:
             _probe_cache["entries"], _probe_cache["error"] = [], e
+        finally:
+            _collecting["active"] = False
         _probe_cache["ts"] = now
     return _probe_cache["entries"], _probe_cache["error"]
 
@@ -1947,6 +1960,18 @@ class Handler(BaseHTTPRequestHandler):
         if entry is None or not entry["known"]:
             self._json({"ok": False, "detail": "okänd post"}, code=404)
             return
+        # Konfliktregel ur registret (t.ex. "bara prod eller test
+        # samtidigt"): start vägras med namn + orsak medan systern lever.
+        if action == "start":
+            sib = next((s for s in entries
+                        if s["id"] in entry.get("conflicts_with", []) and s["alive"]),
+                       None)
+            if sib is not None:
+                self._json({"ok": False,
+                            "detail": f"regel: bara en åt gången — "
+                                      f"{sib['name']} är igång; stoppa den "
+                                      "först"})
+                return
         ok, detail = do_action(entry, action)
         if ok:
             record_event(entry["id"], entry["name"], action, "panel",

@@ -1,5 +1,5 @@
 {
-  "_kommentar": "Kopiera till registry.json och fyll i dina tjänster. 'registry'-poster är loopback-tjänster (exponeras via tailscale serve), 'direct'-poster binder själv 0.0.0.0/tailnet-IP. Per-post 'url' överrider alltid beräknad URL — använd den för manuell exponering (nginx/caddy/tunnel).",
+  "_kommentar": "Kopiera till registry.json och fyll i dina tjänster. 'registry'-poster är loopback-tjänster (exponeras via tailscale serve), 'direct'-poster binder själv 0.0.0.0/tailnet-IP. Per-post 'url' överrider alltid beräknad URL — använd den för manuell exponering (nginx/caddy/tunnel). 'conflicts_with': [id] vägrar panelen starta posten medan den angivna systern lever — t.ex. regeln 'bara prod eller test samtidigt'.",
   "registry": {
     "5000": {
       "name": "Min Webb-app",
