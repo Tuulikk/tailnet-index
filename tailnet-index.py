@@ -28,6 +28,7 @@ import os
 import re
 import signal
 import shutil
+import socket
 import ssl
 import subprocess
 import sys
@@ -37,15 +38,129 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from time import strftime
 from urllib.parse import parse_qs, urlparse
 
-HOST = "pika-miss-and-love-you.ilish-pollux.ts.net"
-LOCAL_PORT = 4430
+# ------------------------------------------------ konfig (config.json)
+# Publik kod ska inte veta vilken maskin den kör på: hostname, sökvägar,
+# exponering och eventuell token bor i config.json bredvid skriptet
+# (se config.example.json). TAILNET_INDEX_CONFIG överrider för tester.
+PANEL_DIR = os.path.dirname(os.path.abspath(__file__))
+VALID_EXPOSURE = ("tailscale", "local", "lan", "manual")
+
+
+def _load_json(path):
+    try:
+        with open(path, encoding="utf-8") as f:
+            return json.load(f)
+    except (FileNotFoundError, json.JSONDecodeError):
+        return {}
+
+
+CONFIG_FILE = (os.environ.get("TAILNET_INDEX_CONFIG")
+               or os.path.join(PANEL_DIR, "config.json"))
+CFG = _load_json(CONFIG_FILE)
+CFG.setdefault("exposure", "tailscale")
+if CFG["exposure"] not in VALID_EXPOSURE:
+    CFG["exposure"] = "tailscale"
+CFG.setdefault("hostname", "")
+CFG.setdefault("local_port", 4430)
+CFG.setdefault("state_dir", "~/.local/state/tailnet-index")
+CFG.setdefault("opencode_state", "~/.local/state/opencode/service.json")
+CFG.setdefault("lan_ip", "")
+CFG.setdefault("token", "")
+CFG.setdefault("registry_file", "registry.json")
+TOKEN = str(CFG["token"])
+REGISTRY_FILE = (os.environ.get("TAILNET_INDEX_REGISTRY")
+                 or (CFG["registry_file"] if os.path.isabs(CFG["registry_file"])
+                     else os.path.join(PANEL_DIR, CFG["registry_file"])))
+
+
+def _abspath(p):
+    return os.path.expanduser(p) if p else ""
+
+
+def load_registry():
+    """Läs registry.json — panelens poster är data, inte kod."""
+    return _load_json(REGISTRY_FILE)
+
+
+_host_cache = {"ts": 0.0, "host": ""}
+
+
+def current_host():
+    """Hostname för externa URL:er: config > härleds ur serve-status >
+    localhost-fallback. Cachad 60 s (serve-status är subprocess-tung)."""
+    if CFG.get("hostname"):
+        return CFG["hostname"]
+    if CFG["exposure"] == "tailscale":
+        if time.time() - _host_cache["ts"] > 60 or not _host_cache["host"]:
+            try:
+                out = subprocess.run(
+                    ["tailscale", "serve", "status", "--json"],
+                    capture_output=True, text=True, timeout=10)
+                for key in (json.loads(out.stdout or "{}").get("Web") or {}):
+                    host = key.rsplit(":", 1)[0]
+                    if host and host not in ("0.0.0.0", "::"):
+                        _host_cache["host"] = host
+                        break
+            except Exception:
+                pass
+            _host_cache["ts"] = time.time()
+        return _host_cache["host"] or "localhost"
+    return "localhost"
+
+
+def _detect_lan_ip():
+    """Första routingbara IPv4-adressen (utan att skicka trafik)."""
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        s.connect(("8.8.8.8", 80))
+        return s.getsockname()[0]
+    except Exception:
+        return "127.0.0.1"
+    finally:
+        s.close()
+
+
+def entry_url(conf, port, direct=False):
+    """Extern URL per post: explicit 'url' i registret vinner alltid,
+    sedan beräknar exponeringsbackenden (tailscale/local/lan/manual)."""
+    if conf.get("url"):
+        return conf["url"]
+    exposure = CFG["exposure"]
+    if direct and exposure == "tailscale":
+        return f"http://{tailnet_ip()}:{port}/"
+    if exposure == "tailscale":
+        return f"https://{current_host()}:{port}/"
+    if exposure == "local":
+        return f"http://127.0.0.1:{port}/"
+    if exposure == "lan":
+        return f"http://{CFG.get('lan_ip') or _detect_lan_ip()}:{port}/"
+    return None  # manual: utan override finns ingen känd URL
+LOCAL_PORT = int(CFG["local_port"])
 
 # Den egna index-porten listas inte (den ÄR sidan): 4430 = lokal lyssnare,
 # 443 = indexet självt bakom tailscale serve-roten.
-SELF_PORTS = {4430, 443}
+# Registret bor i registry.json — panelens poster är data, inte kod.
+# Publikt repo skeppar registry.example.json; din riktiga är gitignored.
+REGISTRY_ERROR = None
+_REG_DATA = load_registry()
+REGISTRY = _REG_DATA.get("registry", {})
+DIRECT = _REG_DATA.get("direct", {})
+SELF_PORTS = set(_REG_DATA.get("self_ports", [443, 4430]))
 
-OPENCODE_STATE = "/home/tuulikk/.local/state/opencode/service.json"
-STATE_DIR = "/home/tuulikk/.local/state/tailnet-index"
+
+def reload_registry():
+    """Läs om registry.json (för tester och en framtida läs om-knapp)."""
+    global _REG_DATA, REGISTRY, DIRECT, SELF_PORTS, REGISTRY_ERROR
+    _REG_DATA = load_registry()
+    REGISTRY = _REG_DATA.get("registry", {})
+    DIRECT = _REG_DATA.get("direct", {})
+    SELF_PORTS = set(_REG_DATA.get("self_ports", [443, 4430]))
+    REGISTRY_ERROR = None if _REG_DATA else (
+        f"registry.json saknas eller är tom ({REGISTRY_FILE}) — kopiera "
+        "registry.example.json och fyll i dina tjänster")
+
+OPENCODE_STATE = _abspath(CFG["opencode_state"])
+STATE_DIR = _abspath(CFG["state_dir"])
 LOG_DIR = os.path.join(STATE_DIR, "logs")
 EVENTS_FILE = os.path.join(STATE_DIR, "events.jsonl")
 SAMPLES_FILE = os.path.join(STATE_DIR, "samples.jsonl")
@@ -59,7 +174,7 @@ _recent_panel = {}
 _last_sample = {"ts": 0.0}
 
 SYSTEMCTL = "/usr/bin/systemctl"
-MOTOR2 = "/home/tuulikk/.cargo/bin/motor2"
+MOTOR2 = ""  # avvecklad som konstant — binärsökvägar bor i registry.json
 
 # Registret: id -> metadata. Id är porten (som str) eller ett namn för
 # direkt-bindna tjänster. Kontrollkommandon definieras HÄR — API:et tar
@@ -72,73 +187,7 @@ MOTOR2 = "/home/tuulikk/.cargo/bin/motor2"
 #   stop      — argv för ordnad stopp (t.ex. Motor2:s egen CLI)
 #   stop_port — stopp = hitta pid på porten och skicka SIGTERM
 #   none      — ingen kontroll (varför står i "note")
-REGISTRY = {
-    "5055": {
-        "name": "Torsk",
-        "kind": "Webb-app",
-        "desc": "Fråge- och svarsmotor (GEDE UI)",
-        "unit": "torsk-server.service",
-    },
-    "8080": {
-        "name": "PolyStrata",
-        "kind": "API-tjänst",
-        "desc": "LLM-strata-API (OpenAI-kompatibelt)",
-        "note": "Web-servern körs som fristående python-process (ej systemd); "
-                "polystrata-ornith/-strata-units är modell-servrarna. Startas "
-                "från projektet — inga knappar här.",
-    },
-    "8504": {
-        "name": "PI WEB",
-        "kind": "Webb-app",
-        "desc": "PI WEB-app",
-        "unit": "pi-web.service",
-    },
-    "9300": {
-        "name": "Motor2 — prod",
-        "kind": "AI-server (auth)",
-        "desc": "AI-assistentserver, skarp miljö (auth krävs)",
-        "start": [MOTOR2, "up", "prod"],
-        "stop": [MOTOR2, "stop", "prod"],
-        "repo": "/mnt/secret-stash2/Drive/dev/Gnaw-Software/Motor2",
-    },
-    "9530": {
-        "name": "GnawPlanner",
-        "kind": "Webb-app",
-        "desc": "Personlig planering — dag/vecka/månad",
-        "unit": "gnawplanner.service",
-    },
-    "9630": {
-        "name": "GnawRelay",
-        "kind": "Samordningstjänst",
-        "desc": "Samordningsserver — board, ärenden, regler",
-        "note": "Agentmiljöns samordningsserver: startas/stoppas av "
-                "agent-sessionerna själva. Stoppa inte härifrån — pågående "
-                "sessioner förlorar koordinationen.",
-    },
-    "8001": {
-        "name": "Worlds on Paper",
-        "kind": "Statisk sajt",
-        "desc": "Statisk sajt (builder/output)",
-        "start": ["/usr/bin/python3", "-m", "http.server",
-                  "--bind", "127.0.0.1",
-                  "--directory", "builder/output", "8001"],
-        "cwd": "/mnt/secret-stash2/Drive/dev/Gnaw-Software/worlds-on-paper-static",
-        "stop_port": True,
-        "repo": "/mnt/secret-stash2/Drive/dev/Gnaw-Software/worlds-on-paper-static",
-        "note": "Startknappen serverar färdigbyggd output på loopback "
-                "(serve-proxy:n exponerar den); byggning/admin sköts via "
-                "projektets site-manager (manage_site.py).",
-    },
-    "8094": {
-        "name": "Kindi-status",
-        "kind": "Statussida",
-        "desc": "Live-översikt för kindi-bonsai",
-        "unit": "kindi-status.service",
-        "repo": "/mnt/secret-stash2/Drive/dev/Gnaw-Software/kindi-status",
-        "note": "Modellservern bakom (kindi-bonsai) har egen unit: "
-                "kindi-bonsai.service — styrs från terminalen.",
-    },
-}
+REGISTRY = _REG_DATA.get("registry", {})
 
 # Direkt-bindna tjänster: syns inte i `tailscale serve status` men är
 # ändå nåbara på tailnet. De binder själv 0.0.0.0 eller tailnet-IP:et —
@@ -147,56 +196,7 @@ REGISTRY = {
 # av WireGuard). "port" = porten tjänsten lyssnar på; URL:en byggs live
 # från `tailscale ip -4`. OpenCode:s fulla URL läses i stället live från
 # state-filen (porten väljs dynamiskt av opencode serve).
-DIRECT = {
-    "motor2-test": {
-        "name": "Motor2 — test",
-        "kind": "AI-server (auth)",
-        "desc": "AI-assistentserver, testmiljö (auth krävs)",
-        "port": 9301,
-        "start": [MOTOR2, "up", "test"],
-        "stop": [MOTOR2, "stop", "test"],
-        "repo": "/mnt/secret-stash2/Drive/dev/Gnaw-Software/Motor2",
-        "note": "Binder 0.0.0.0 (Motor2:s design) och når därför direkt "
-                "via tailnet — ingen tailscale serve-post.",
-    },
-    "jobseeker": {
-        "name": "Jobseeker Web",
-        "kind": "Webb-app (auth)",
-        "desc": "Jobseeker webbserver (arbetsök-data, lösenordsskyddad)",
-        "port": 9410,
-        "start": ["/usr/bin/bash", "run_jobseeker_server.sh"],
-        "cwd": "/mnt/secret-stash2/Drive/dev/Gnaw-Software/Jobseeker",
-        "stop_port": True,
-        "repo": "/mnt/secret-stash2/Drive/dev/Gnaw-Software/Jobseeker",
-        "note": "Binder 0.0.0.0 + appens eget lösenord (LAN-delning i "
-                "jobseeker_server.toml) → direkt via tailnet, ingen "
-                "serve-post på samma port.",
-    },
-    "opencode": {
-        "name": "OpenCode",
-        "kind": "Agent-miljö",
-        "desc": "Agent-harness (server + web-UI), gemensam CPU-budget",
-        "url_state": OPENCODE_STATE,
-        "unit": "opencode-agent.service",
-        "repo": None,
-        "note": "Lösen för direkt mot tailnet-IP i stället för tailscale "
-                "serve. Ingen start/stopp-knapp här: stoppar du OpenCode "
-                "avslutar du alla aktiva agent-sessioner. Styr i så fall "
-                "från terminalen: systemctl --user stop opencode-agent.service",
-    },
-    "cockpit": {
-        "name": "Cockpit",
-        "kind": "Admin-gränssnitt",
-        "desc": "Serveradministration i webbläsaren (inloggning med systemkonto)",
-        "port": 9090,
-        "scheme": "https",
-        "no_log": True,  # system-unit — journalctl --user hittar den inte
-        "note": "Systemenhet (cockpit.socket, kräver root) — socket-"
-                "aktiverad och enabled vid boot, så ingen start/stopp-"
-                "knapp här. Styrs i så fall från terminalen: "
-                "sudo systemctl start cockpit.socket",
-    },
-}
+DIRECT = _REG_DATA.get("direct", {})
 
 # Poster som ÄN är i REGISTRY men saknar serve-post listas med röd punkt
 # och notis — serve-kommandot står i (i)-overlayt.
@@ -312,11 +312,12 @@ def collect_entries(force=False):
     Varje post: id, port, name, desc, url, served, known, alive, note,
     info (rader för (i)-overlayt), can_start, can_stop, controls.
     """
-    try:
-        live = serve_ports()
-        serve_error = None
-    except Exception as e:
-        live, serve_error = [], e
+    live, serve_error = [], None
+    if CFG["exposure"] == "tailscale":
+        try:
+            live = serve_ports()
+        except Exception as e:
+            serve_error = e
 
     entries = []
     seen_ports = set()
@@ -325,6 +326,8 @@ def collect_entries(force=False):
         seen_ports.add(pid)
         conf = REGISTRY.get(pid)
         if conf is None:
+            if CFG["exposure"] != "tailscale":
+                continue  # okända serve-portar finns bara i tailscale-läget
             entry = {
                 "id": pid, "port": port, "name": "Okänd tjänst",
                 "kind": "okänd typ",
@@ -340,7 +343,7 @@ def collect_entries(force=False):
                 "note": conf.get("note"),
             }
             _add_controls(entry, conf, port)
-        entry["url"] = f"https://{HOST}:{port}/"
+        entry["url"] = entry_url(conf or {}, port)
         entry["probe_target"] = ("127.0.0.1", port, "/")
         entries.append(entry)
 
@@ -353,17 +356,17 @@ def collect_entries(force=False):
             "note": conf.get("note"),
         }
         if conf.get("url_state"):
-            # Full URL live från state-fil (OpenCode)
+            # URL live från state-fil (OpenCode); explicit override vinner
             entry["port"] = None
-            entry["url"] = opencode_url()
+            entry["url"] = conf.get("url") or opencode_url()
             entry["info_url_source"] = conf["url_state"]
             _add_controls(entry, conf, None)
         else:
-            # Fast port; URL via tailnet-IP, prob mot loopback
+            # Fast port; URL per exponeringsbackend, prob mot loopback
             port = conf["port"]
             entry["port"] = port
             scheme = conf.get("scheme", "http")
-            entry["url"] = f"{scheme}://{tailnet_ip()}:{port}/"
+            entry["url"] = entry_url(conf, port, direct=True)
             entry["probe_target"] = ("127.0.0.1", port, "/", scheme)
             _add_controls(entry, conf, port)
         entries.append(entry)
@@ -447,9 +450,19 @@ def _add_controls(entry, conf, port):
                      f"tailscale serve --bg --https={port} "
                      f"http://127.0.0.1:{port}"))
     elif entry.get("url"):
-        info.append(("Mekanism",
-                     "direkt-bindning — lyssnar själv på tailnet-IP "
-                     "(ingen tailscale serve)"))
+        exposure = CFG["exposure"]
+        if exposure == "local":
+            info.append(("Mekanism",
+                         "lokal — nås på 127.0.0.1 (ingen extern exponering)"))
+        elif exposure == "lan":
+            info.append(("Mekanism", "nås via LAN (ingen tailscale serve)"))
+        elif exposure == "manual":
+            info.append(("Mekanism",
+                         "manuell — URL:en kommer från registret"))
+        else:
+            info.append(("Mekanism",
+                         "direkt-bindning — lyssnar själv på tailnet-IP "
+                         "(ingen tailscale serve)"))
         if entry.get("info_url_source"):
             info.append(("URL-källa",
                          f"läs live: {entry['info_url_source']}"))
@@ -500,7 +513,15 @@ def setup_checks():
     checks = []
     user = getpass.getuser()
 
-    code, out = _sh(["tailscale", "serve", "status", "--json"])
+    exposure = CFG["exposure"]
+    if exposure != "tailscale":
+        checks.append({"id": "exposure", "label": "Exponering", "state": "ok",
+                       "detail": f"läge {exposure} — tailscale-kontroller "
+                                 "hoppas över", "fix": None})
+        code, out = 0, "{}"
+        web, live = {}, []
+    else:
+        code, out = _sh(["tailscale", "serve", "status", "--json"])
     if code != 0:
         checks.append({"id": "cli", "label": "tailscale CLI", "state": "fail",
                        "detail": "svarar inte (" + out[:160] + ") — panelen "
@@ -515,23 +536,28 @@ def setup_checks():
         checks.append({"id": "cli", "label": "tailscale CLI", "state": "ok",
                        "detail": "svarar", "fix": None})
 
-    root = (web.get(f"{HOST}:443", {}).get("Handlers", {})
-            .get("/", {}).get("Proxy"))
-    if root == f"http://127.0.0.1:{LOCAL_PORT}":
-        checks.append({"id": "serve-root", "label": "Serve-post för roten (443)",
-                       "state": "ok",
-                       "detail": f"roten proxyar till 127.0.0.1:{LOCAL_PORT} "
-                                 "— panelen når via ts.net-adressen",
-                       "fix": None})
-    else:
-        checks.append({"id": "serve-root", "label": "Serve-post för roten (443)",
-                       "state": "fail",
-                       "detail": "saknas — panelen går bara att nå direkt på "
-                                 "127.0.0.1:4430, inte via tailnet-domänen",
-                       "fix": {"label": "Skapa serve-post",
-                               "port": LOCAL_PORT,
-                               "cmd": f"tailscale serve --bg --https=443 "
-                                      f"http://127.0.0.1:{LOCAL_PORT}"}})
+    if exposure == "tailscale":
+        root = (web.get(f"{current_host()}:443", {}).get("Handlers", {})
+                .get("/", {}).get("Proxy"))
+        if root == f"http://127.0.0.1:{LOCAL_PORT}":
+            checks.append({"id": "serve-root",
+                           "label": "Serve-post för roten (443)",
+                           "state": "ok",
+                           "detail": f"roten proxyar till "
+                                     f"127.0.0.1:{LOCAL_PORT} — panelen når "
+                                     "via ts.net-adressen",
+                           "fix": None})
+        else:
+            checks.append({"id": "serve-root",
+                           "label": "Serve-post för roten (443)",
+                           "state": "fail",
+                           "detail": f"saknas — panelen går bara att nå "
+                                     f"direkt på 127.0.0.1:{LOCAL_PORT}, "
+                                     "inte via tailnet-domänen",
+                           "fix": {"label": "Skapa serve-post",
+                                   "port": LOCAL_PORT,
+                                   "cmd": f"tailscale serve --bg --https=443 "
+                                          f"http://127.0.0.1:{LOCAL_PORT}"}})
 
     for cid, what, good in (("unit-active", "is-active", "active"),
                             ("unit-enabled", "is-enabled", "enabled")):
@@ -569,6 +595,9 @@ def setup_checks():
 
     # Registret mot serve-posterna: loopback-tjänster SKA vara serve:ade,
     # direkt-bindna FÅR inte vara det (bindningskrock, EADDRINUSE).
+    # Bara meningsfullt i tailscale-läget.
+    if exposure != "tailscale":
+        return checks
     for pid, conf in REGISTRY.items():
         if int(pid) in live:
             continue
@@ -609,7 +638,8 @@ def build_agent_context(entries, checks):
         "# Tailnet-panel — agentkontext",
         f"Genererad: {stamp} · källa: tailnet-index (livestatus, inte "
         "cachade gissningar)",
-        f"Maskin: {HOST} (tailnet-only; trafiken krypteras av WireGuard)",
+        f"Maskin: {current_host()} (exponering: {CFG['exposure']}; "
+        "tailnet-trafik krypteras av WireGuard)",
         "Panel: tailnet-index.service (user-unit, port 4430, exponerad på "
         "roten via serve) · kod: tailnet-index.py i panel-repot",
         "",
@@ -928,6 +958,7 @@ def public_entries(entries, privacy):
         e["probe_detail"] = ""
         e["uptime"] = None
         e["down_since"] = None
+        e.pop("probe_target", None)  # innehåller porten
         e["desc"] = e.get("kind") or ""
         e["note"] = "notis dold (driftinformation)" if e.get("note") else None
         # Kontrolluppgifter (argv/pid-mekanik) behövs inte av JS:en —
@@ -1430,7 +1461,7 @@ def render(entries, serve_error=None, mode="real"):
         if not entries:
             rows.append("<p>Inga tjänster exponerade via tailscale serve.</p>")
     stamp = strftime("%Y-%m-%d %H:%M")
-    host_html = " — " + html.escape(HOST) if mode == "real" else ""
+    host_html = " — " + html.escape(current_host()) if mode == "real" else ""
     footer_html = {
         "real": f'tailnet-index · portlistan läses live från '
                 f'<code>tailscale serve status</code> · status probas mot '
@@ -1446,6 +1477,8 @@ def render(entries, serve_error=None, mode="real"):
         "example2": "🎭 Exempelläge — ALLT innehåll är påhittat: namn, "
                     "portar, adresser och antal tjänster.",
     }.get(mode)
+    if REGISTRY_ERROR:
+        banner = ("⚠ " + REGISTRY_ERROR + (" — " + banner if banner else ""))
     banner_html = f'<div class="banner">{banner}</div>' if banner else ""
     hist_btn = ('<button class="btn top" id="hist-btn" '
                 'title="Samlad tillgänglighet och händelser">📊 Historik</button>'
@@ -1643,7 +1676,70 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def _token_supplied(self):
+        """Token via header, query eller cookie (sätts av /login)."""
+        if self.headers.get("X-Panel-Token") == TOKEN:
+            return True
+        auth = self.headers.get("Authorization", "")
+        if auth.startswith("Bearer ") and auth[7:] == TOKEN:
+            return True
+        if parse_qs(urlparse(self.path).query).get("token", [""])[0] == TOKEN:
+            return True
+        for part in self.headers.get("Cookie", "").split(";"):
+            k, _, v = part.strip().partition("=")
+            if k == "token" and v == TOKEN:
+                return True
+        return False
+
+    def _authorized(self):
+        """Utan konfigurerad token är panelen öppen (tailnet-perimetern
+        är spärren); med token krävs den överallt utom /healthz."""
+        return not TOKEN or self._token_supplied()
+
     def do_GET(self):
+        if self.path == "/healthz":
+            body = b"ok\n"
+            self.send_response(200)
+            self.send_header("Content-Type", "text/plain; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        # Token-lås: allt utom /healthz kräver token när en är konfigurerad
+        if TOKEN and not self._authorized():
+            if self.path == "/login":
+                pass  # hanteras direkt nedan
+            elif self.path.startswith("/api/"):
+                self._json({"ok": False, "detail": "token krävs"}, code=401)
+                return
+            else:
+                self.send_response(303)
+                self.send_header("Location", "/login")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+        if self.path == "/login":
+            qs = parse_qs(urlparse(self.path).query)
+            tok = (qs.get("token") or [""])[0]
+            if TOKEN and tok == TOKEN:
+                self.send_response(303)
+                self.send_header("Set-Cookie",
+                                 f"token={tok}; Max-Age=31536000; "
+                                 "SameSite=Strict; Path=/")
+                self.send_header("Location", "/")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            body = render_notice(
+                "Panelen är låst med en token — öppna "
+                "/login?token=&lt; ditt token &gt; för att logga in."
+            ).encode()
+            self.send_response(TOKEN and tok and tok != TOKEN and 401 or 200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
         m_priv = re.match(r"^/privacy/(on|off)$", self.path)
         if m_priv:  # bakåtkompatibla länkar mappas på mode-cookien
             self._set_mode("privacy" if m_priv.group(1) == "on" else "real")
@@ -1667,14 +1763,6 @@ class Handler(BaseHTTPRequestHandler):
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.send_header("Cache-Control", "no-cache")
-            self.send_header("Content-Length", str(len(body)))
-            self.end_headers()
-            self.wfile.write(body)
-            return
-        if self.path == "/healthz":
-            body = b"ok\n"
-            self.send_response(200)
-            self.send_header("Content-Type", "text/plain; charset=utf-8")
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
@@ -1756,7 +1844,7 @@ class Handler(BaseHTTPRequestHandler):
         """Fix-knappar på setup-sidan: endast user-nivå, endast riktig
         visning, kommandona hårdkodade per check-id (aldrig från anropet)."""
         origin = self.headers.get("Origin", "")
-        if origin not in {f"https://{HOST}",
+        if origin not in {f"https://{current_host()}",
                           f"http://127.0.0.1:{LOCAL_PORT}",
                           f"http://localhost:{LOCAL_PORT}"}:
             self._json({"ok": False, "detail": "origin ej tillåten"}, code=403)
@@ -1816,6 +1904,9 @@ class Handler(BaseHTTPRequestHandler):
         self._json({"ok": ok, "detail": detail[:400]})
 
     def do_POST(self):
+        if TOKEN and not self._authorized():
+            self._json({"ok": False, "detail": "token krävs"}, code=401)
+            return
         if self.path == "/api/setup/fix":
             return self._handle_fix()
         if self.path != "/api/action":
@@ -1826,7 +1917,7 @@ class Handler(BaseHTTPRequestHandler):
         # eller lokal testlyssning). Skyddar mot andra sajters fetch-CALLs.
         origin = self.headers.get("Origin", "")
         allowed = {
-            f"https://{HOST}",
+            f"https://{current_host()}",
             f"http://127.0.0.1:{LOCAL_PORT}",
             f"http://localhost:{LOCAL_PORT}",
         }

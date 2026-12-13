@@ -1,0 +1,10 @@
+{
+  "exposure": "tailscale",
+  "hostname": "",
+  "local_port": 4430,
+  "state_dir": "~/.local/state/tailnet-index",
+  "opencode_state": "~/.local/state/opencode/service.json",
+  "lan_ip": "",
+  "token": "",
+  "registry_file": "registry.json"
+}

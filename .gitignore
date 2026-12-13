@@ -1,0 +1,11 @@
+# Din maskins riktiga inställning — dela inte
+config.json
+registry.json
+
+# lokala artefakter
+__pycache__/
+*.py[cod]
+*.log
+.dokubase.db*
+.gnawtreewriter*
+

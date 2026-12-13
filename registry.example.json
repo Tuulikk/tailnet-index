@@ -1,0 +1,41 @@
+{
+  "_kommentar": "Kopiera till registry.json och fyll i dina tjänster. 'registry'-poster är loopback-tjänster (exponeras via tailscale serve), 'direct'-poster binder själv 0.0.0.0/tailnet-IP. Per-post 'url' överrider alltid beräknad URL — använd den för manuell exponering (nginx/caddy/tunnel).",
+  "registry": {
+    "5000": {
+      "name": "Min Webb-app",
+      "kind": "Webb-app",
+      "desc": "Kort beskrivning som visas på kortet",
+      "unit": "min-webbapp.service",
+      "repo": "~/dev/min-webbapp"
+    },
+    "8100": {
+      "name": "Min API-tjänst",
+      "kind": "API-tjänst",
+      "desc": "Startas/stoppas av panelen via eget kommando",
+      "start": ["/usr/bin/bash", "start_api.sh"],
+      "cwd": "~/dev/min-api",
+      "stop_port": true,
+      "repo": "~/dev/min-api",
+      "note": "Valfri notis som visas i (i)-overlayn."
+    }
+  },
+  "direct": {
+    "min-direkta-tjanst": {
+      "name": "Min direkta tjänst",
+      "kind": "Webb-app (auth)",
+      "desc": "Binder 0.0.0.0 och når direkt via tailnet",
+      "port": 8200,
+      "unit": "min-direkta.service",
+      "note": "0.0.0.0-tjänster får ingen serve-post på samma port (EADDRINUSE)."
+    },
+    "open-code": {
+      "name": "OpenCode",
+      "kind": "Agent-miljö",
+      "desc": "URL läses live ur en state-fil (porten väljs dynamiskt)",
+      "url_state": "~/.local/state/opencode/service.json",
+      "unit": "opencode-agent.service",
+      "note": "Ingen stopp-knapp här om stoppet skulle döda aktiva sessioner."
+    }
+  },
+  "self_ports": [443, 4430]
+}
