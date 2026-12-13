@@ -45,7 +45,18 @@ LOCAL_PORT = 4430
 SELF_PORTS = {4430, 443}
 
 OPENCODE_STATE = "/home/tuulikk/.local/state/opencode/service.json"
-LOG_DIR = "/home/tuulikk/.local/state/tailnet-index/logs"
+STATE_DIR = "/home/tuulikk/.local/state/tailnet-index"
+LOG_DIR = os.path.join(STATE_DIR, "logs")
+EVENTS_FILE = os.path.join(STATE_DIR, "events.jsonl")
+SAMPLES_FILE = os.path.join(STATE_DIR, "samples.jsonl")
+
+# Händelsespår: panel-händelser loggas med by="panel", övergångar som
+# panelen inte orsakade med by="mätt" (källmärkning — panelen påstår
+# aldrig att den gjorde något den inte gjorde). Dedupfönstret hindrar
+# att samma övergång loggas två gånger efter en panel-åtgärd.
+_last_alive = {}
+_recent_panel = {}
+_last_sample = {"ts": 0.0}
 
 SYSTEMCTL = "/usr/bin/systemctl"
 MOTOR2 = "/home/tuulikk/.cargo/bin/motor2"
@@ -364,6 +375,37 @@ def collect_entries(force=False):
         entry["alive"] = alive
         entry["probe_detail"] = detail
 
+    # Händelsespår: övergångar panelen inte orsakade loggas som "mätt"
+    # (panel-åtgärder loggas redan i /api/action — dedupfönstret 90 s).
+    now = time.time()
+    known_ids = {ev.get("id") for ev in _read_events()}
+    for entry in entries:
+        eid = entry["id"]
+        prev = _last_alive.get(eid)
+        cur = entry["alive"]
+        _last_alive[eid] = cur
+        if prev is not None and prev != cur:
+            if now - _recent_panel.get(eid, 0) < 90:
+                continue
+            record_event(eid, entry["name"], "up" if cur else "down", "mätt")
+        elif prev is None and cur and eid not in known_ids:
+            # Baslinje vid första observationen (en gång per tjänst):
+            # panelen vet inte när tjänsten startade före sitt liv, så
+            # upptiden kan bara redovisas som "minst så här länge".
+            record_event(eid, entry["name"], "up", "mätt",
+                         "baslinje — upptid ≥ detta")
+
+    # Upptid/nere-sedan ur händelseloggen (överlever panelomstart)
+    for entry in entries:
+        uptime, down_since, _ = service_uptime(entry["id"], entry["alive"])
+        entry["uptime"] = uptime
+        entry["down_since"] = down_since
+
+    # Hjärtslag var 5:e minut — underlag för tillgänglighet i procent
+    if now - _last_sample.get("ts", 0) > 300:
+        _last_sample["ts"] = now
+        _append_sample({e["id"]: e["alive"] for e in entries})
+
     # Sortering: kända portar numeriskt, OpenCode (port=None) sist.
     entries.sort(key=lambda e: (e["port"] is None, e["port"] or 0))
     return entries, serve_error
@@ -615,6 +657,26 @@ def build_agent_context(entries, checks):
     lines.append(f"- {ok}/{len(checks)} kontroller gröna")
     for c in problem:
         lines.append(f"- [{c['state']}] {c['label']} — {c['detail']}")
+    hs = history_summary(entries)
+    lines.append("")
+    lines.append("## Tillgänglighet (senaste 7 dagar)")
+    if hs["samples_kept"] == 0:
+        lines.append("- inga mätningar lagrade än (hjärtslag var 5:e minut)")
+    else:
+        for s in hs["services"]:
+            avail = (f"{s['avail_pct']} %" if s["avail_pct"] is not None
+                     else "—")
+            lines.append(f"- {s['name']}: {avail} ({s['samples']} mätningar, "
+                         f"{s['down_count_7d']} avbrott) · upptid nu: "
+                         f"{s['current_uptime'] or '—'}")
+    lines.append("")
+    lines.append("## Senaste händelser")
+    if hs["recent"]:
+        for ev in hs["recent"]:
+            lines.append(f"- {ev['iso']} · {ev['name']} · {ev['event']} "
+                         f"({ev['by']})")
+    else:
+        lines.append("- inga loggade än")
     lines += [
         "",
         "## Gränser",
@@ -639,6 +701,150 @@ def read_log(entry, n=40):
         with open(path, errors="replace") as f:
             return "".join(f.readlines()[-n:])
     return "(ingen loggfil hittad — starta tjänsten från panelen så skapas den)"
+
+
+def record_event(eid, name, event, by, detail=""):
+    os.makedirs(STATE_DIR, exist_ok=True)
+    line = json.dumps({"ts": time.time(),
+                       "iso": strftime("%Y-%m-%d %H:%M:%S"),
+                       "id": eid, "name": name, "event": event,
+                       "by": by, "detail": detail}, ensure_ascii=False)
+    with open(EVENTS_FILE, "a", encoding="utf-8") as f:
+        f.write(line + "\n")
+    _prune_lines(EVENTS_FILE, 500)
+
+
+def _prune_lines(path, keep):
+    try:
+        with open(path, encoding="utf-8") as f:
+            lines = f.readlines()
+        if len(lines) > keep:
+            with open(path, "w", encoding="utf-8") as f:
+                f.writelines(lines[-keep:])
+    except FileNotFoundError:
+        pass
+
+
+def _append_sample(alive_map):
+    """Hjärtslag var 5:e minut — underlag för tillgänglighet i procent."""
+    os.makedirs(STATE_DIR, exist_ok=True)
+    line = json.dumps({"ts": time.time(), "alive": alive_map},
+                      ensure_ascii=False)
+    with open(SAMPLES_FILE, "a", encoding="utf-8") as f:
+        f.write(line + "\n")
+    try:
+        with open(SAMPLES_FILE, encoding="utf-8") as f:
+            n = sum(1 for _ in f)
+        if n > 5000:
+            _prune_lines(SAMPLES_FILE, 3500)
+    except FileNotFoundError:
+        pass
+
+
+def _read_events():
+    try:
+        with open(EVENTS_FILE, encoding="utf-8") as f:
+            return [json.loads(l) for l in f if l.strip()]
+    except FileNotFoundError:
+        return []
+
+
+def _humanize_dur(sec):
+    sec = int(sec)
+    if sec < 60:
+        return f"{sec} s"
+    m, _ = divmod(sec, 60)
+    if m < 60:
+        return f"{m} m"
+    h, m = divmod(m, 60)
+    if h < 24:
+        return f"{h} h {m} m"
+    d, h = divmod(h, 24)
+    return f"{d} d {h} h"
+
+
+def service_uptime(eid, alive):
+    """(upptidstr, nere-sedan-iso, senaste up-/start-händelse) ur loggen."""
+    last_up = last_down = None
+    for ev in _read_events():
+        if ev.get("id") != eid:
+            continue
+        if ev.get("event") in ("up", "start"):
+            last_up = ev
+        elif ev.get("event") in ("down", "stop"):
+            last_down = ev
+    if alive:
+        if last_up is None:
+            return None, None, None
+        dur = _humanize_dur(time.time() - last_up["ts"])
+        if str(last_up.get("detail", "")).startswith("baslinje"):
+            dur = "≥ " + dur
+        return dur, None, last_up
+    if last_down is None:
+        return None, None, None
+    return None, last_down["iso"][:16], last_down
+
+
+def _started_line(e, evs):
+    last = evs[-1] if evs else None
+    if e["alive"]:
+        if last and last.get("event") in ("up", "start"):
+            by = ("startades av panelen" if last.get("by") == "panel"
+                  else "blev uppe (start utanför panelen)")
+            return (f"uppe · upptid {e.get('uptime') or 'okänd'} — {by}, "
+                    f"{last['iso'][:16]}")
+        return (f"uppe · upptid {e.get('uptime') or 'okänd'} "
+                "(ingen händelsehistorik)")
+    if last:
+        by = "stoppad av panelen" if last.get("by") == "panel" else "mätt nere"
+        return f"nere sedan {last['iso'][:16]} ({by})"
+    return "nere — ingen händelsehistorik"
+
+
+def history_summary(entries):
+    """Samlad data: tillgänglighet 7 d (hjärtslag), avbrott (händelser),
+    upptid + senaste händelser per tjänst. Rådata prunas automatiskt."""
+    now = time.time()
+    window = now - 7 * 86400
+    events = _read_events()
+    try:
+        with open(SAMPLES_FILE, encoding="utf-8") as f:
+            samples = [json.loads(l) for l in f if l.strip()]
+    except FileNotFoundError:
+        samples = []
+    samples = [s for s in samples if s.get("ts", 0) >= window]
+    services = []
+    for e in entries:
+        eid = e["id"]
+        evs = [ev for ev in events if ev.get("id") == eid]
+        smp = [s for s in samples if eid in s.get("alive", {})]
+        if smp:
+            alive_n = sum(1 for s in smp if s["alive"][eid])
+            avail = round(100 * alive_n / len(smp), 1)
+        else:
+            avail = None
+        downs = [ev for ev in evs if ev.get("event") in ("down", "stop")
+                 and ev.get("ts", 0) >= window]
+        services.append({
+            "id": eid, "name": e["name"],
+            "avail_pct": avail, "samples": len(smp),
+            "down_count_7d": len(downs),
+            "last_down_iso": (downs[-1]["iso"][:16] if downs else None),
+            "current_uptime": e.get("uptime"),
+            "started_line": _started_line(e, evs),
+            "recent": [{"iso": ev["iso"][:16], "event": ev["event"],
+                        "by": ev["by"]} for ev in evs[-3:]],
+        })
+    return {
+        "generated": strftime("%Y-%m-%d %H:%M"),
+        "window_days": 7,
+        "events_kept": len(events),
+        "samples_kept": len(samples),
+        "services": services,
+        "recent": [{"iso": ev["iso"][:16], "name": ev.get("name", ev["id"]),
+                    "event": ev["event"], "by": ev["by"]}
+                   for ev in events[-8:]],
+    }
 
 
 def spawn_detached(argv, cwd=None, log_name=None):
@@ -720,6 +926,8 @@ def public_entries(entries, privacy):
         e["url"] = None
         e["port"] = None
         e["probe_detail"] = ""
+        e["uptime"] = None
+        e["down_since"] = None
         e["desc"] = e.get("kind") or ""
         e["note"] = "notis dold (driftinformation)" if e.get("note") else None
         # Kontrolluppgifter (argv/pid-mekanik) behövs inte av JS:en —
@@ -831,6 +1039,12 @@ footer { margin-top: 2rem; color: #737a90; font-size: 0.75rem; }
           font: 12px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace;
           color: #c6cad8; }
 .fixmsg { font-size: 0.75rem; color: #9aa0b2; max-width: 11rem; }
+.hist { margin-top: 0.8rem; font-size: 0.85rem; color: #9aa0b2; }
+.hist-line { margin-top: 0.2rem; }
+.hist-line b { color: #d5d8e2; font-weight: 600; }
+.evlist { font-size: 0.85rem; color: #d5d8e2; }
+.panel th { text-align: left; color: #9aa0b2; font-size: 0.8rem;
+            padding: 0.3rem 0.5rem 0.3rem 0; }
 """
 
 PAGE_JS = """
@@ -939,11 +1153,13 @@ function actionMenu(id) {
       '<span style="color:#737a90;font-size:.85rem">Inga kontroller för den här posten.</span>'}</div>
     ${e.note ? `<div class="note">${esc(e.note)}</div>` : ''}
     <div class="msg" id="msg"></div>
+    <div class="hist" id="hist"></div>
   `);
   panel.querySelectorAll('[data-act]').forEach(b =>
     b.addEventListener('click', () => runAction(id, b.dataset.act, b)));
   panel.querySelectorAll('[data-close]').forEach(b =>
     b.addEventListener('click', closePanel));
+  fillHistory(id);
 }
 
 async function runAction(id, act, btn) {
@@ -1019,6 +1235,60 @@ async function showLog(id, btn) {
   btn.disabled = false;
 }
 
+/* ---- historik: upptid + vem/vad som startade, senaste händelser ---- */
+const EVENT_SV = {start: 'start', stop: 'stopp', up: 'blev uppe', down: 'blev nere'};
+
+async function fillHistory(id) {
+  const box = panel.querySelector('#hist');
+  if (!box) return;
+  try {
+    const r = await fetch('/api/history');
+    const d = await r.json();
+    const s = (d.services || []).find(x => x.id === id);
+    if (!s || !(s.recent || []).length) {
+      box.innerHTML = '<div class="hist-line">Ingen händelsehistorik loggad än.</div>';
+      return;
+    }
+    const evs = (s.recent || []).map(ev =>
+      `<div class="hist-line">${esc(ev.iso)} · <b>${esc(EVENT_SV[ev.event] || ev.event)}</b> (${esc(ev.by)})</div>`).join('');
+    box.innerHTML = `<div class="hist-line"><b>${esc(s.started_line)}</b></div>${evs}`;
+  } catch (e) { box.innerHTML = ''; }
+}
+
+async function historyOverlay() {
+  openPanel(`
+    <button class="close abtn" data-close>Stäng</button>
+    <h2>Historik — samlad data</h2>
+    <div class="msg" id="histmsg">Läser …</div>
+    <div id="histbody"></div>
+  `);
+  panel.querySelectorAll('[data-close]').forEach(b =>
+    b.addEventListener('click', closePanel));
+  try {
+    const r = await fetch('/api/history');
+    const d = await r.json();
+    const rows = (d.services || []).map(s => `
+      <tr><td class="k">${esc(s.name)}</td>
+      <td class="v">${s.avail_pct == null ? '—' : s.avail_pct + ' %'}</td>
+      <td class="v">${s.down_count_7d}</td>
+      <td class="v">${esc(s.last_down_iso || '—')}</td>
+      <td class="v">${esc(s.current_uptime || '—')}</td></tr>`).join('');
+    const evs = (d.recent || []).map(ev =>
+      `<div class="hist-line">${esc(ev.iso)} · ${esc(ev.name)} · <b>${esc(EVENT_SV[ev.event] || ev.event)}</b> (${esc(ev.by)})</div>`).join('');
+    panel.querySelector('#histbody').innerHTML = `
+      <table><tr><th>Tjänst</th><th>Tillg. 7 d</th><th>Avbrott</th><th>Senaste avbrott</th><th>Upptid nu</th></tr>${rows}</table>
+      <h2 style="font-size:.95rem;margin-top:1rem">Senaste händelser</h2>
+      <div class="evlist">${evs || '—'}</div>
+      <p style="color:#737a90;font-size:.75rem">Behålls: ${d.events_kept} händelser, ${d.samples_kept} mätningar (7-dagarsfönster i vyerna, rådata prunas automatiskt).</p>`;
+    const msg = panel.querySelector('#histmsg');
+    if (msg) msg.remove();
+  } catch (e) {
+    const msg = panel.querySelector('#histmsg');
+    if (msg) msg.textContent = 'Fel: ' + e;
+  }
+}
+document.getElementById('hist-btn').addEventListener('click', historyOverlay);
+
 document.querySelectorAll('li[data-id]').forEach(li => {
   const id = li.dataset.id;
   const menu = li.querySelector('[data-menu]');
@@ -1086,6 +1356,8 @@ def apply_view(entries, mode):
                 "url": f"https://demo-{i}.example.com:{port}/",
                 "alive": alive,
                 "probe_detail": f"exempel-status: {'uppe' if alive else 'nere'}",
+                "uptime": (f"{i} d {i} h" if alive else None),
+                "down_since": (None if alive else f"{8 + i}:{i:02d}"),
                 "note": "Exempel-läge — uppgifterna är påhittade och styr "
                         "inga riktiga tjänster.",
                 "can_start": True, "can_stop": True,
@@ -1116,6 +1388,10 @@ def render(entries, serve_error=None, mode="real"):
             cls = "unknown" if not e["known"] else ""
             dot = "up" if e["alive"] else ("unknown" if not e["known"] else "down")
             state = "uppe" if e["alive"] else "nere"
+            if e.get("uptime"):
+                state += " · " + e["uptime"]
+            elif e.get("down_since"):
+                state += " · sedan " + e["down_since"]
             port_html = f'<span class="port">:{e["port"]}</span>' if e["port"] else ""
             url = e.get("url")
             name_html = (
@@ -1163,6 +1439,9 @@ def render(entries, serve_error=None, mode="real"):
                     "portar, adresser och antal tjänster.",
     }.get(mode)
     banner_html = f'<div class="banner">{banner}</div>' if banner else ""
+    hist_btn = ('<button class="btn top" id="hist-btn" '
+                'title="Samlad tillgänglighet och händelser">📊 Historik</button>'
+                if mode == "real" else "")
     entries_json = json.dumps(
         {e["id"]: e for e in entries}, ensure_ascii=False, default=str
     )
@@ -1186,6 +1465,7 @@ def render(entries, serve_error=None, mode="real"):
 </div>
 <span class="topbtns">
 <button class="btn top" id="copy-all" title="Kopiera listan som text">⧉ Kopiera lista</button>
+{hist_btn}
 <button class="btn top" id="mode-btn" title="Välj visningsläge">{_MODE_EMOJI[mode]} Visning: {_MODE_LABELS[mode]}</button>
 </span>
 </div>
@@ -1438,6 +1718,16 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(ctx)
             return
+        if self.path == "/api/history":
+            # Händelsehistorik + tillgänglighet — endast riktig visning
+            if self.view_mode() != "real":
+                self._json({"ok": False,
+                            "detail": "historik finns bara i riktig visning"},
+                           code=403)
+                return
+            entries, _ = cached_entries()
+            self._json(history_summary(entries))
+            return
         if self.path not in ("/", "/index.html"):
             self.send_response(404)
             self.end_headers()
@@ -1511,6 +1801,9 @@ class Handler(BaseHTTPRequestHandler):
                 ok, detail = False, "okänd fix"
         except Exception as e:
             ok, detail = False, str(e)[:300]
+        if ok and check:
+            record_event("setup", "Setup & diagnos", f"fix:{check}", "panel",
+                         detail[:120])
         self._json({"ok": ok, "detail": detail[:400]})
 
     def do_POST(self):
@@ -1555,6 +1848,10 @@ class Handler(BaseHTTPRequestHandler):
             self._json({"ok": False, "detail": "okänd post"}, code=404)
             return
         ok, detail = do_action(entry, action)
+        if ok:
+            record_event(entry["id"], entry["name"], action, "panel",
+                         detail[:120])
+            _recent_panel[entry["id"]] = time.time()
         if ok:  # ge tjänsten en chans att komma upp/ner innan vi probas
             time.sleep(2.0)
             alive, pdetail = probe(entry, timeout=2.0)

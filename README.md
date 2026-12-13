@@ -87,6 +87,19 @@ kommandot syns när musen vilar på knappen).
 - **Loggvy:** "Visa logg" i `(i)`-overlayn — systemd-units via
   `journalctl --user -u <unit>`, panelstartade tjänster via sin fil i
   `LOG_DIR`. Endast riktig visning (loggar kan innehålla känligt).
+- **Historik & händelsespår** (endast riktig visning): händelser loggas
+  till `~/.local/state/tailnet-index/events.jsonl` med källmärkning —
+  `start`/`stopp` *(panelen)* och `blev uppe`/`blev nere` *(mätt)*;
+  panelstartade fixar loggas också. Upptid bredvid "uppe" — för tjänster
+  som var uppe före panelens första observation visas **"≥ X"**
+  (baslinje: minst så länge, aldrig fabricerad exakthet); "nere · sedan
+  …" för nere. `=`-menyn visar vem/vad som startade + 2–3 senaste
+  händelser; **📊 Historik**-knappen öppnar samlad vy: tillgänglighet %
+  (hjärtslag var 5:e minut), avbrott sen 7 d, senaste avbrott, upptid
+  nu. Pruning automatisk: 500 händelser, hjärtslagsfil prunas när den
+  växer (7-dagarsfönster i vyerna). `/api/context` innehåller
+  tillgänglighet + senaste händelser. Dedup: mätta övergångar inom
+  90 s efter en panel-åtgärd loggas inte dubbelt.
 - **Två kolumner** på skärmar ≥ 56 rem (`@media`-fråga; enkolumns nedan).
 - CLI-vägen: ny loopback-tjänst = `tailscale serve --bg --https=<port>
   http://127.0.0.1:<port>` + port i `REGISTRY` +
