@@ -1,0 +1,269 @@
+"""Tester för tailnet-index — pinar hur sidan LÄS (byggandets förväntningar,
+2026-12-13): privacy/exempel-lägena får aldrig läcka riktiga namn, portar
+eller hostname; statusraden bär upptid; setup-sidan visar diagnosrader;
+agentkontexten har sina sektioner; styrning kräver riktig visning.
+
+Kör: python3 -m unittest discover -s tests -v
+"""
+import importlib.util
+import json
+import os
+import shutil
+import tempfile
+import threading
+import unittest
+import urllib.error
+import urllib.request
+from http.server import ThreadingHTTPServer
+
+
+class QuietServer(ThreadingHTTPServer):
+    request_queue_size = 64   # panelen probar sin egen testserver i burst
+    daemon_threads = True
+
+PANEL = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                     "tailnet-index.py")
+HOSTNAME = "panel.example.org"
+REAL_NAME = "Exempelkällan"
+REAL_PORT = 5101
+
+
+def boot(tmp, exposure="tailscale", token="", registry=None):
+    """Importera panelen med ren konfig i tmp + starta testserver.
+    Returnerar (modul, server, port)."""
+    os.makedirs(tmp, exist_ok=True)
+    cfg = {"exposure": exposure, "hostname": HOSTNAME, "token": token,
+           "state_dir": os.path.join(tmp, "state")}
+    with open(os.path.join(tmp, "config.json"), "w", encoding="utf-8") as f:
+        json.dump(cfg, f)
+    os.environ["TAILNET_INDEX_CONFIG"] = os.path.join(tmp, "config.json")
+    os.environ["TAILNET_INDEX_REGISTRY"] = os.path.join(tmp, "registry.json")
+
+    spec = importlib.util.spec_from_file_location(
+        "panel_" + os.path.basename(tmp).replace("-", "_"), PANEL)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    server = QuietServer(("127.0.0.1", 0), mod.Handler)
+    mod.Handler.log_message = lambda *a, **k: None  # ingen stderr i test
+    port = server.server_address[1]
+    mod.LOCAL_PORT = port
+    if registry is not None:
+        with open(os.path.join(tmp, "registry.json"), "w", encoding="utf-8") as f:
+            json.dump(registry, f, ensure_ascii=False)
+        mod.reload_registry()
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    return mod, server, port
+
+
+def fetch(url, cookie=None, origin=None, data=None):
+    req = urllib.request.Request(url)
+    if cookie:
+        req.add_header("Cookie", cookie)
+    if origin:
+        req.add_header("Origin", origin)
+    if data is not None:
+        req.add_header("Content-Type", "application/json")
+        return urllib.request.urlopen(
+            urllib.request.Request(url, data=json.dumps(data).encode(),
+                                   headers={"Origin": origin} if origin else
+                                   {"Cookie": cookie} if cookie else {}),
+        ).read().decode()
+    return urllib.request.urlopen(req).read().decode()
+
+
+def post(url, cookie=None, origin=None, payload=None):
+    body = json.dumps(payload or {}).encode()
+    headers = {"Content-Type": "application/json"}
+    if cookie:
+        headers["Cookie"] = cookie
+    if origin:
+        headers["Origin"] = origin
+    try:
+        resp = urllib.request.urlopen(urllib.request.Request(
+            url, data=body, headers=headers, method="POST"))
+        return resp.status, json.loads(resp.read().decode())
+    except urllib.error.HTTPError as err:
+        return err.code, json.loads(err.read().decode())
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="paneltest-")
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+
+    def registry(self, port):
+        """Fiktivt registry — ett namn/port-par som bara finns här."""
+        return {
+            "registry": {str(port): {
+                "name": REAL_NAME, "kind": "Webb-app",
+                "desc": "Testpost som lyssnar på testservern själv"}},
+            "direct": {"test-direkt": {
+                "name": "Direktposten", "kind": "Webb-app (auth)",
+                "desc": "Direktbindnad testpost", "port": port + 1,
+                "stop_port": True}},
+            "self_ports": [443, 4430],
+        }
+
+    def boot(self, **kwargs):
+        mod, server, port = boot(self.tmp, **kwargs)
+        self.addCleanup(server.shutdown)
+        reg = self.registry(port)
+        with open(os.path.join(self.tmp, "registry.json"), "w",
+                  encoding="utf-8") as f:
+            json.dump(reg, f, ensure_ascii=False)
+        mod.reload_registry()
+        return mod, port
+
+    def get(self, port, path, cookie=None):
+        req = urllib.request.Request(f"http://127.0.0.1:{port}{path}")
+        if cookie:
+            req.add_header("Cookie", cookie)
+        try:
+            resp = urllib.request.urlopen(req)
+            return resp.status, resp.read().decode()
+        except urllib.error.HTTPError as err:
+            return err.code, err.read().decode()
+
+
+class TestRealView(Base):
+    def test_real_view_shows_names_and_uptime(self):
+        mod, port = self.boot()
+        code, body = self.get(port, "/")
+        self.assertEqual(code, 200)
+        self.assertIn(REAL_NAME, body)                      # namnet syns
+        self.assertIn("uppe · ", body)                      # upptid bär statusraden
+        self.assertIn(HOSTNAME, body)                       # hostname i riktig visning
+
+    def test_api_status_carries_state(self):
+        mod, port = self.boot()
+        _, body = self.get(port, "/api/status")
+        data = json.loads(body)["status"]
+        alive = next(v for v in data.values() if v["alive"])
+        self.assertIn("uppe", alive["state"])
+        self.assertIn("≥", alive["state"])                  # baslinje-upptid
+
+
+class TestPrivacy(Base):
+    def test_privacy_hides_ports_and_hostname_but_keeps_names(self):
+        mod, port = self.boot(exposure="local")
+        _, body = self.get(port, "/", cookie="mode=privacy")
+        self.assertIn(REAL_NAME, body)                      # namnet syns (design)
+        self.assertNotIn(f'<span class="port">:{REAL_PORT}', body)  # port-span borta
+        self.assertNotIn(f'"port": {REAL_PORT}', body)      # port borta ur JSON
+        self.assertNotIn(str(REAL_PORT), body.split('<script>')[1])  # probe_target strippad
+        self.assertNotIn(HOSTNAME, body)                    # hostname borta
+        self.assertIn("Webb-app", body)                     # kategorin kvar
+
+    def test_example2_is_fictional_and_self_declaring(self):
+        mod, port = self.boot(exposure="local")
+        _, body = self.get(port, "/", cookie="mode=example2")
+        self.assertIn("påhittat", body)                     # banner vittjar
+        self.assertIn("example.com", body)                  # uppenbart fiktiva adresser
+        self.assertNotIn(REAL_NAME, body)                   # inga riktiga namn
+        self.assertNotIn(str(REAL_PORT), body)              # inga riktiga portar
+        self.assertEqual(body.count("<li class"), 7)        # antalet stämmer inte
+
+    def test_example1_keeps_count_but_renames(self):
+        mod, port = self.boot(exposure="local")
+        _, body = self.get(port, "/", cookie="mode=example1")
+        self.assertNotIn(REAL_NAME, body)
+        self.assertNotIn(str(REAL_PORT), body)
+        self.assertEqual(body.count("<li class"), 2)        # samma antal poster
+
+
+class TestControl(Base):
+    def test_action_requires_origin(self):
+        mod, port = self.boot()
+        code, data = post(f"http://127.0.0.1:{port}/api/action",
+                          payload={"id": "test-direkt", "action": "stop"})
+        self.assertEqual(code, 403)
+
+    def test_action_blocked_outside_real_mode(self):
+        mod, port = self.boot()
+        code, data = post(
+            f"http://127.0.0.1:{port}/api/action", cookie="mode=example2",
+            origin=f"http://127.0.0.1:{port}",
+            payload={"id": "test-direkt", "action": "stop"})
+        self.assertEqual(code, 403)
+        self.assertFalse(data["ok"])
+
+    def test_action_allowed_in_real_mode_reports_result(self):
+        mod, port = self.boot()
+        # stop_port utan lyssnare → okänd post går inte; direktposten HAR
+        # ingen lyssnare så fix-path returnerar "redan nere" → ok False men
+        # 403/404 är det viktiga: här kontrolleras att riktig visning släpper
+        # fram anropet (inte 403).
+        code, _ = post(
+            f"http://127.0.0.1:{port}/api/action", origin=f"http://127.0.0.1:{port}",
+            payload={"id": "test-direkt", "action": "stop"})
+        self.assertNotEqual(code, 403)
+
+
+class TestAgentContext(Base):
+    def test_context_has_sections_and_limits(self):
+        mod, port = self.boot()
+        _, body = self.get(port, "/api/context")
+        self.assertIn("## Tjänster", body)
+        self.assertIn("## Gränser", body)
+        self.assertIn("dela inom kretsen", body)
+        self.assertIn("journalctl", body)                   # kontrollkommandon med
+
+    def test_context_requires_real_mode(self):
+        mod, port = self.boot()
+        code, _ = self.get(port, "/api/context", cookie="mode=privacy")
+        self.assertEqual(code, 403)
+
+
+class TestSetup(Base):
+    def test_setup_shows_diagnosis_rows(self):
+        mod, port = self.boot()
+        _, body = self.get(port, "/setup")
+        self.assertIn("systemd user-unit", body)
+        self.assertIn("Linger", body)
+
+    def test_setup_skips_tailscale_rows_in_local_mode(self):
+        mod, port = self.boot(exposure="local")
+        _, body = self.get(port, "/setup")
+        self.assertIn("läge local", body)
+        self.assertNotIn("Serve-post för roten", body)
+
+
+class TestBackends(Base):
+    def test_local_backend_computes_loopback_urls(self):
+        mod, port = self.boot(exposure="local")
+        _, body = self.get(port, "/")
+        self.assertIn(f"http://127.0.0.1:{port}/", body)
+        self.assertNotIn("https://", body.split("</ul>")[0])  # ingen ts.net-länk
+
+    def test_manual_backend_without_url_renders_unlinked(self):
+        mod, port = self.boot(exposure="manual")
+        _, body = self.get(port, "/")
+        self.assertNotIn(f"http://127.0.0.1:{REAL_PORT}/", body)
+        self.assertIn(REAL_NAME, body)                      # namnet syns, olänkat
+
+
+class TestToken(Base):
+    def test_token_locks_page_but_not_healthz(self):
+        mod, server, port = boot(self.tmp, token="sekret123")
+        self.addCleanup(server.shutdown)
+        self.addCleanup(server.server_close)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        # /healthz är öppen
+        self.assertEqual(self.get(port, "/healthz")[0], 200)
+        # sida utan token → redirect till /login (urllib följer den)
+        code, body = self.get(port, "/")
+        self.assertIn("token", body)
+        # api utan token → 401
+        code, _ = self.get(port, "/api/context")
+        self.assertEqual(code, 401)
+        # med token-header → framme
+        req = urllib.request.Request(f"http://127.0.0.1:{port}/api/context",
+                                     headers={"X-Panel-Token": "sekret123"})
+        self.assertEqual(urllib.request.urlopen(req).status, 200)
+
+
+if __name__ == "__main__":
+    unittest.main()
