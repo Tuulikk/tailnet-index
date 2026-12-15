@@ -3,18 +3,25 @@
 En självständig kontrollpanel för en maskins lokala tjänster: indexsida
 med status (grön/röd punkt + upptid), start/stopp-menyer, händelsehistorik,
 setup-diagnos och en agentkontext klar att klistra in. Stdlib-bara Python,
-inga beroenden, ingen databas.
+inga beroenden, ingen databas. Kör på **Linux, macOS och Windows**.
 
 Roten på din domän blir ett index — inte någon enskild apps sida.
+
+![Panelen i privacy-läge — status, start/stopp, datumchip](docs/screenshots/01-panel-privacy.png)
 
 ## Krav
 
 - **Python 3.8 eller nyare** — stdlib bara, inget pip. (Koden testas på
   3.14; inga 3.9+-specifika funktioner används.)
-- **Linux med systemd user-session** för drift som tjänst. Panelen går
-  även att köra direkt: `python3 tailnet-index.py`.
-- **Tailscale valfritt** — behövs bara för exponeringsbackenden
-  `tailscale`. `local`, `lan` och `manual` fungerar utan.
+- **Inget OS-specifikt krav för grundflödet.** Panelen och start/stopp
+  (argv + port-/processkoll) kör på Linux, macOS och Windows utan
+  systemd, plist-filer eller schemaläggare.
+- **systemd (Linux) valfritt** — drift som tjänst med auto-restart. På
+  macOS/Windows körs panelen direkt; autostart via launchd/Task Scheduler
+  är sekundärt, aldrig ett krav.
+- **Tailscale valfritt** — behövs bara för exponeringsbackendet
+  `tailscale`. `local`, `lan` och `manual` fungerar utan. Binären hittas
+  automatiskt (PATH först, sedan tyst OS-fallback).
 - `curl` valfritt — installskriptets hälsokontroll.
 
 ## Funktioner
@@ -55,6 +62,48 @@ Roten på din domän blir ett index — inte någon enskild apps sida.
   kommandon — aldrig hemligheter.
 - **Loggvy** — "Visa logg" per tjänst: journal för systemd-units,
   fil för panelstartade tjänster.
+
+## Använda panelen
+
+Öppna `http://127.0.0.1:<local_port>/` (default 4430). Sidan är
+server-renderad — ingen JavaScript behövs för grundflödet.
+
+**Läsa status.** Varje tjänst är ett kort med en färgdot:
+- 🟢 **uppe** — tjänsten svarar på en HTTP-probe mot loopback; upptid
+  visas (t.ex. "uppe · 1 d 1 h").
+- 🔴 **nere** — probe slog fel; "nere · sedan <tid>" visas. Nere-tjänster
+  stannar i listan så att de kan startas om från panelen.
+
+**Start/stopp.** `=`-knappen på ett kort öppnar menyn med det som är
+registrerat för tjänsten: systemd-unit, eget start/stopp-kommando
+(fristående, loggat) eller SIGTERM via port. Kommandona kommer alltid
+från registret, aldrig från anropet. `conflicts_with` vägrar start medan
+en angiven syster lever (t.ex. "bara prod eller test samtidigt").
+
+**Hur ett projekt serveras.** `i`-knappen visar exponeringsbackenden
+(tailscale serve / lokal / LAN / manuell) och URL:en bakom tjänsten.
+
+**Visningslägen.** 👁-knappen växlar läge (ett i taget, cookies):
+- **Riktig** — full detalj: hostname, adresser, kommandon.
+- **Privacy** — namn + kategori + status; adresser/kommandon/hostname
+  maskas med förklarande platshållare. Start/stopp nekas i detta läge.
+- **Exempel 1 / 2** — fiktiva namn och världar (example.com, påhittade
+  portar). Allt innehåll är påhittat — lämpligt för screenshots och
+  delning utan läckage.
+
+![Exempel 2-läget — allt innehåll är påhittat](docs/screenshots/02-panel-example.png)
+
+**Teman.** 🎨-knappen öppnar `/theme`: toggla årstider (vår 🌸, sommar ☀️,
+höst 🍂, vinter ❄️) och särdagar (Lucia, midsommarafton/dag med
+flyttande fredagsregel, julafton, nyårsafton, May the 4th) plus svenskt
+datumchip uppe till höger. Sparas till config.json. Teman visas bara i
+riktig + privacy-läge — exempel-lägena förblir rent.
+
+**Verktygsrad.** ⧉ Kopiera lista (som text), 📊 Historik (7 dagars
+tillgänglighet + händelser med källmärkning), ⇅ Ordning (dra upp/ner,
+sparas), 👁 Visning (växla läge).
+
+![Temasidan — årstider, särdagar och datumchip](docs/screenshots/03-theme.png)
 
 ## Snabbstart
 
@@ -122,6 +171,31 @@ tailscaled är system-tjänst och startas alltid av systems systemd.
 5. Start vid boot: `loginctl enable-linger $USER`
 6. Öppna `http://127.0.0.1:4430/` (eller din `local_port`) och
    kontrollera `/setup`.
+
+### macOS och Windows
+
+Panelen och grundflödet (start/stopp via argv + port-/processkoll) kör
+direkt — inget systemd, ingen plist, ingen schemaläggare krävs:
+
+```bash
+python3 tailnet-index.py     # macOS
+python tailnet-index.py      # Windows
+```
+
+Öppna `http://127.0.0.1:4430/`. Tailscale-hämtas automatiskt (PATH +
+tyst app-fallback på båda plattformarna). Start/stopp-kontroll använder
+samma argv + port-koll som på Linux — den huvudsakliga vägen på alla OS.
+
+Autostart är valfritt och sekundärt (aldrig ett krav för grundflödet):
+- **macOS:** en launchd-LaunchAgent i `~/Library/LaunchAgents/` med
+  `ProgramArguments` + `RunAtLoad`.
+- **Windows:** Task Scheduler (`schtasks /Create /TN "TailnetIndex"
+  /TR "python C:\path\tailnet-index.py" /SC ONLOGON /F`) eller
+  start-mappen.
+
+bash-skripten (`install.sh`, `autostart.sh`) är Linux/macOS-vägar
+(bash + cron/systemd); på Windows används manuell start eller Task
+Scheduler ovan. En Python-installer för Windows-drift är ett kommande steg.
 
 Tester: `python3 -m unittest discover -s tests`
 
