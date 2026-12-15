@@ -514,8 +514,9 @@ class TestThemeHTTP(Base):
         self.assertIn('href="/theme"', body)
         self.assertIn('class="date-chip"', body)   # show_date default true
         self.assertIn('class="theme-meta"', body)
-        # Temat ligger under titeln (i titel-diven), inte flytande i
-        # top-right — ordningen pinas (2026-12-15, placementsfix).
+        # Temat är ett eget item i top-row, mellan titeln och knapparna
+        # (låst till höger via space-between) — ordningen pinas.
+        self.assertLess(body.index('<h1>'), body.index('class="theme-meta"'))
         self.assertLess(body.index('class="theme-meta"'),
                         body.index('<div class="top-right">'))
 
