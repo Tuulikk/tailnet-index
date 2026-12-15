@@ -1045,10 +1045,13 @@ footer { margin-top: 2rem; color: #737a90; font-size: 0.75rem; }
            z-index: 10; }
 .overlay.hidden { display: none; }
 .topbtns.hidden { display: none; }
-body.editing li[data-id] { cursor: grab; }
+li .grip { display: none; }
+body.editing li[data-id] { cursor: grab; user-select: none; -moz-user-select: none; }
 body.editing li[data-id]:active { cursor: grabbing; }
 body.editing li[data-id] .btn { visibility: hidden; }
 body.editing li[data-id] a { pointer-events: none; }
+body.editing li .grip { display: inline-flex; align-items: center;
+    color: #737a90; padding-right: .35rem; font-size: 1.1rem; }
 body.editing li.dragging { opacity: .45; border-style: dashed; }
 .panel { background: #171a23; border: 1px solid #3a4056; border-radius: 12px;
          padding: 1.2rem 1.4rem; max-width: 34rem; width: calc(100% - 2rem);
@@ -1346,7 +1349,9 @@ document.querySelectorAll('li[data-id]').forEach(li => {
   if (info) info.addEventListener('click', () => infoPanel(id));
 });
 
-/* ---- drag-ordning: redigerbart läge — dra upp/ner, Spara/Avbryt ---- */
+/* ---- drag-ordning: POINTER-baserad — ingen HTML5 DnD.
+   Firefox text-drag (setData text/plain) triggar sökning/Google; ett
+   pointer-drag har ingen drag-operation alltså → aldrig sökning. ---- */
 const orderBtn = document.getElementById('order-btn');
 const viewBtns = document.getElementById('view-btns');
 const orderBtns = document.getElementById('order-btns');
@@ -1356,20 +1361,22 @@ let editMode = false, dragEl = null;
 function setEditMode(on) {
   editMode = on;
   document.body.classList.toggle('editing', on);
-  ul.querySelectorAll('li[data-id]').forEach(li => { li.draggable = on; });
   viewBtns.classList.toggle('hidden', on);
   orderBtns.classList.toggle('hidden', !on);
 }
 if (orderBtn) orderBtn.addEventListener('click', () => setEditMode(true));
 
-ul.addEventListener('dragstart', e => {
+ul.addEventListener('mousedown', e => {
+  if (!editMode) return;
   const li = e.target.closest('li[data-id]');
-  if (!li || !editMode) return;
+  if (!li) return;
+  // preventDefault stoppar text-selektion → ingen text-drag → ingen sökning.
+  e.preventDefault();
   dragEl = li;
   li.classList.add('dragging');
-  e.dataTransfer.effectAllowed = 'move';
 });
-ul.addEventListener('dragover', e => {
+
+document.addEventListener('mousemove', e => {
   if (!editMode || !dragEl) return;
   e.preventDefault();
   const els = [...ul.querySelectorAll('li[data-id]:not(.dragging)')];
@@ -1378,10 +1385,12 @@ ul.addEventListener('dragover', e => {
   if (after) ul.insertBefore(dragEl, after);
   else ul.appendChild(dragEl);
 });
-ul.addEventListener('dragend', () => {
+
+document.addEventListener('mouseup', () => {
   if (dragEl) dragEl.classList.remove('dragging');
   dragEl = null;
 });
+
 ul.addEventListener('click', e => { if (editMode) e.preventDefault(); }, true);
 
 const orderCancel = document.getElementById('order-cancel');
@@ -1529,6 +1538,7 @@ def render(entries, serve_error=None, mode="real"):
                 )
             rows.append(
                 f'<li class="{cls}" data-id="{html.escape(e["id"])}">'
+                '<span class="grip" title="Dra för att flytta">⠿</span>'
                 f'<span class="dot {dot}" title="{html.escape(e.get("probe_detail", ""))}"></span>'
                 f'<span class="body"><span class="name-row">'
                 f'{name_html}'
