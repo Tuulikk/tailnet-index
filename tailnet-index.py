@@ -173,7 +173,8 @@ _last_alive = {}
 _recent_panel = {}
 _last_sample = {"ts": 0.0}
 
-SYSTEMCTL = "/usr/bin/systemctl"
+SYSTEMCTL = shutil.which("systemctl") or "/usr/bin/systemctl"
+SS_BIN = shutil.which("ss") or "/usr/bin/ss"
 MOTOR2 = ""  # avvecklad som konstant — binärsökvägar bor i registry.json
 
 # Registret: id -> metadata. Id är porten (som str) eller ett namn för
@@ -216,10 +217,12 @@ def serve_ports():
     return [p for p in ports if p not in SELF_PORTS]
 
 
-def opencode_url():
-    """OpenCode:s service-URL, live från state-filen (url + pid)."""
+def opencode_url(state_path=None):
+    """Service-URL från en state-fil (url + pid). Postens egen url_state
+    vinner; annars config.json:s opencode_state."""
+    path = _abspath(state_path) if state_path else OPENCODE_STATE
     try:
-        with open(OPENCODE_STATE, encoding="utf-8") as f:
+        with open(path, encoding="utf-8") as f:
             data = json.load(f)
         url = data.get("url")
         pid = data.get("pid")
@@ -358,7 +361,7 @@ def collect_entries(force=False):
         if conf.get("url_state"):
             # URL live från state-fil (OpenCode); explicit override vinner
             entry["port"] = None
-            entry["url"] = conf.get("url") or opencode_url()
+            entry["url"] = conf.get("url") or opencode_url(conf.get("url_state"))
             entry["info_url_source"] = conf["url_state"]
             _add_controls(entry, conf, None)
         else:
@@ -475,7 +478,7 @@ def _add_controls(entry, conf, port):
         "stop": conf.get("stop"),
         "stop_port": conf.get("stop_port", False),
         "port": port,
-        "cwd": conf.get("cwd"),
+        "cwd": _abspath(conf["cwd"]) if conf.get("cwd") else None,
     }
     entry["conflicts_with"] = conf.get("conflicts_with", [])
     entry["start_cmd"] = start_cmd
@@ -488,7 +491,7 @@ def pid_on_port(port):
     """Pid för processen som lyssnar på porten (ss), eller None."""
     try:
         out = subprocess.run(
-            ["/usr/bin/ss", "-tlnpH", f"sport = :{port}"],
+            [SS_BIN, "-tlnpH", f"sport = :{port}"],
             capture_output=True, text=True, timeout=5,
         )
         m = re.search(r"pid=(\d+)", out.stdout)
