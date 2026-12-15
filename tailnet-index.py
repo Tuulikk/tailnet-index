@@ -85,6 +85,38 @@ def load_registry():
 
 _host_cache = {"ts": 0.0, "host": ""}
 
+_ts_bin_cache = {"bin": None}
+
+
+def _ts_fallback_path():
+    """Tysta OS-specifika fallback-sökvägar (ingen PATH-träff)."""
+    if _OS == "darwin":
+        for c in ("/Applications/Tailscale.app/Contents/MacOS/Tailscale",
+                  "/opt/homebrew/bin/tailscale", "/usr/local/bin/tailscale"):
+            if os.path.exists(c):
+                return c
+    elif _OS == "win32":
+        pf = os.environ.get("ProgramFiles", r"C:\Program Files")
+        lad = os.environ.get("LocalAppData") or ""
+        for c in (os.path.join(pf, "Tailscale", "tailscale.exe"),
+                  os.path.join(lad, "Tailscale", "tailscale.exe") if lad else None):
+            if c and os.path.exists(c):
+                return c
+    return None
+
+
+def tailscale_bin():
+    """tailscale-binär: PATH först, sedan tysta OS-fallback. Lat —
+    cachar endast en uppslagen sökväg; om inget hittades returneras
+    'tailscale' (PATH-hopp) och nästa anrop försöker igen. Så en senare
+    installation/PATH-ändring plockas upp utan omstart."""
+    if _ts_bin_cache["bin"]:
+        return _ts_bin_cache["bin"]
+    p = shutil.which("tailscale") or _ts_fallback_path()
+    if p:
+        _ts_bin_cache["bin"] = p
+    return p or "tailscale"
+
 
 def current_host():
     """Hostname för externa URL:er: config > härleds ur serve-status >
@@ -95,7 +127,7 @@ def current_host():
         if time.time() - _host_cache["ts"] > 60 or not _host_cache["host"]:
             try:
                 out = subprocess.run(
-                    ["tailscale", "serve", "status", "--json"],
+                    [tailscale_bin(), "serve", "status", "--json"],
                     capture_output=True, text=True, timeout=10)
                 for key in (json.loads(out.stdout or "{}").get("Web") or {}):
                     host = key.rsplit(":", 1)[0]
@@ -216,7 +248,7 @@ DIRECT = _REG_DATA.get("direct", {})
 def serve_ports():
     """Ports exponerade via `tailscale serve` (HTTPS), sorterade."""
     out = subprocess.run(
-        ["tailscale", "serve", "status", "--json"],
+        [tailscale_bin(), "serve", "status", "--json"],
         capture_output=True, text=True, timeout=10,
     )
     if out.returncode != 0:
@@ -252,7 +284,7 @@ def tailnet_ip():
     if _tsip_cache["ip"] is None or now - _tsip_cache["ts"] > 60:
         try:
             out = subprocess.run(
-                ["tailscale", "ip", "-4"],
+                [tailscale_bin(), "ip", "-4"],
                 capture_output=True, text=True, timeout=5,
             )
             if out.returncode == 0 and out.stdout.strip():
@@ -539,7 +571,7 @@ def setup_checks():
         code, out = 0, "{}"
         web, live = {}, []
     else:
-        code, out = _sh(["tailscale", "serve", "status", "--json"])
+        code, out = _sh([tailscale_bin(), "serve", "status", "--json"])
     if code != 0:
         checks.append({"id": "cli", "label": "tailscale CLI", "state": "fail",
                        "detail": "svarar inte (" + out[:160] + ") — panelen "
@@ -2268,17 +2300,17 @@ class Handler(BaseHTTPRequestHandler):
                                           getpass.getuser()])
                 detail = detail or "linger aktiverad"
             elif check == "serve-root":
-                ok, detail = run_checked(["tailscale", "serve", "--bg",
+                ok, detail = run_checked([tailscale_bin(), "serve", "--bg",
                                           "--https=443",
                                           f"http://127.0.0.1:{LOCAL_PORT}"])
                 detail = detail or "serve-post för roten skapad"
             elif check == "serve-add" and port:
-                ok, detail = run_checked(["tailscale", "serve", "--bg",
+                ok, detail = run_checked([tailscale_bin(), "serve", "--bg",
                                           f"--https={port}",
                                           f"http://127.0.0.1:{port}"])
                 detail = detail or f"serve-post för :{port} skapad"
             elif check == "serve-off" and port:
-                ok, detail = run_checked(["tailscale", "serve",
+                ok, detail = run_checked([tailscale_bin(), "serve",
                                           f"--https={port}", "off"])
                 detail = detail or f"serve-post :{port} avstängd"
             elif check == "unit-enable":
