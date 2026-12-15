@@ -146,15 +146,19 @@ _REG_DATA = load_registry()
 REGISTRY = _REG_DATA.get("registry", {})
 DIRECT = _REG_DATA.get("direct", {})
 SELF_PORTS = set(_REG_DATA.get("self_ports", [443, 4430]))
+# Användarens ordning (drag-ordning, sparas i registry.json "order").
+# Tom lista = default: kända portar numeriskt, port=None (OpenCode) sist.
+ORDER = list(_REG_DATA.get("order", []))
 
 
 def reload_registry():
     """Läs om registry.json (för tester och en framtida läs om-knapp)."""
-    global _REG_DATA, REGISTRY, DIRECT, SELF_PORTS, REGISTRY_ERROR
+    global _REG_DATA, REGISTRY, DIRECT, SELF_PORTS, ORDER, REGISTRY_ERROR
     _REG_DATA = load_registry()
     REGISTRY = _REG_DATA.get("registry", {})
     DIRECT = _REG_DATA.get("direct", {})
     SELF_PORTS = set(_REG_DATA.get("self_ports", [443, 4430]))
+    ORDER = list(_REG_DATA.get("order", []))
     REGISTRY_ERROR = None if _REG_DATA else (
         f"registry.json saknas eller är tom ({REGISTRY_FILE}) — kopiera "
         "registry.example.json och fyll i dina tjänster")
@@ -412,8 +416,12 @@ def collect_entries(force=False):
         _last_sample["ts"] = now
         _append_sample({e["id"]: e["alive"] for e in entries})
 
-    # Sortering: kända portar numeriskt, OpenCode (port=None) sist.
-    entries.sort(key=lambda e: (e["port"] is None, e["port"] or 0))
+    # Sortering: registry-ordning först (användarens drag-ordning ur
+    # registry.json "order"); id:n som saknas där behåller default — kända
+    # portar numeriskt, OpenCode (port=None) sist — efter de ordnade.
+    pos = {eid: i for i, eid in enumerate(ORDER)}
+    entries.sort(key=lambda e: (pos.get(e["id"], len(pos)),
+                                e["port"] is None, e["port"] or 0))
     return entries, serve_error
 
 
@@ -1036,6 +1044,12 @@ footer { margin-top: 2rem; color: #737a90; font-size: 0.75rem; }
            display: flex; align-items: center; justify-content: center;
            z-index: 10; }
 .overlay.hidden { display: none; }
+.topbtns.hidden { display: none; }
+body.editing li[data-id] { cursor: grab; }
+body.editing li[data-id]:active { cursor: grabbing; }
+body.editing li[data-id] .btn { visibility: hidden; }
+body.editing li[data-id] a { pointer-events: none; }
+body.editing li.dragging { opacity: .45; border-style: dashed; }
 .panel { background: #171a23; border: 1px solid #3a4056; border-radius: 12px;
          padding: 1.2rem 1.4rem; max-width: 34rem; width: calc(100% - 2rem);
          max-height: 80vh; overflow: auto; }
@@ -1331,6 +1345,67 @@ document.querySelectorAll('li[data-id]').forEach(li => {
   if (menu) menu.addEventListener('click', () => actionMenu(id));
   if (info) info.addEventListener('click', () => infoPanel(id));
 });
+
+/* ---- drag-ordning: redigerbart läge — dra upp/ner, Spara/Avbryt ---- */
+const orderBtn = document.getElementById('order-btn');
+const viewBtns = document.getElementById('view-btns');
+const orderBtns = document.getElementById('order-btns');
+const ul = document.querySelector('ul');
+let editMode = false, dragEl = null;
+
+function setEditMode(on) {
+  editMode = on;
+  document.body.classList.toggle('editing', on);
+  ul.querySelectorAll('li[data-id]').forEach(li => { li.draggable = on; });
+  viewBtns.classList.toggle('hidden', on);
+  orderBtns.classList.toggle('hidden', !on);
+}
+if (orderBtn) orderBtn.addEventListener('click', () => setEditMode(true));
+
+ul.addEventListener('dragstart', e => {
+  const li = e.target.closest('li[data-id]');
+  if (!li || !editMode) return;
+  dragEl = li;
+  li.classList.add('dragging');
+  e.dataTransfer.effectAllowed = 'move';
+});
+ul.addEventListener('dragover', e => {
+  if (!editMode || !dragEl) return;
+  e.preventDefault();
+  const els = [...ul.querySelectorAll('li[data-id]:not(.dragging)')];
+  const after = els.find(el =>
+    el.getBoundingClientRect().top + el.offsetHeight / 2 > e.clientY);
+  if (after) ul.insertBefore(dragEl, after);
+  else ul.appendChild(dragEl);
+});
+ul.addEventListener('dragend', () => {
+  if (dragEl) dragEl.classList.remove('dragging');
+  dragEl = null;
+});
+ul.addEventListener('click', e => { if (editMode) e.preventDefault(); }, true);
+
+const orderCancel = document.getElementById('order-cancel');
+if (orderCancel) orderCancel.addEventListener('click', () => location.reload());
+
+const orderSave = document.getElementById('order-save');
+if (orderSave) orderSave.addEventListener('click', async () => {
+  const ids = [...ul.querySelectorAll('li[data-id]')].map(li => li.dataset.id);
+  orderSave.disabled = true;
+  orderSave.textContent = 'Sparar …';
+  try {
+    const r = await fetch('/api/order', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ order: ids }),
+    });
+    const d = await r.json();
+    if (d.ok) { location.reload(); return; }
+    orderSave.textContent = '✗ ' + (d.detail || 'misslyckades');
+  } catch (e) {
+    orderSave.textContent = '✗ Fel: ' + e;
+  }
+  orderSave.disabled = false;
+});
 refreshStatus();
 """
 
@@ -1487,6 +1562,9 @@ def render(entries, serve_error=None, mode="real"):
     hist_btn = ('<button class="btn top" id="hist-btn" '
                 'title="Samlad tillgänglighet och händelser">📊 Historik</button>'
                 if mode == "real" else "")
+    order_btn = ('<button class="btn top" id="order-btn" '
+                 'title="Ändra ordningen — dra upp eller ner">⇅ Ordning</button>'
+                 if mode == "real" else "")
     entries_json = json.dumps(
         {e["id"]: e for e in entries}, ensure_ascii=False, default=str
     )
@@ -1508,10 +1586,15 @@ def render(entries, serve_error=None, mode="real"):
 <h1>Tailnet{host_html}</h1>
 <p class="sub">Projekt som går att nå via Tailscale (tailnet only). Grön punkt = svarar, röd = nere. <code>=</code> öppnar start/stopp, <code>i</code> visar hur projektet serveras.</p>
 </div>
-<span class="topbtns">
+<span class="topbtns" id="view-btns">
 <button class="btn top" id="copy-all" title="Kopiera listan som text">⧉ Kopiera lista</button>
 {hist_btn}
+{order_btn}
 <button class="btn top" id="mode-btn" title="Välj visningsläge">{_MODE_EMOJI[mode]} Visning: {_MODE_LABELS[mode]}</button>
+</span>
+<span class="topbtns hidden" id="order-btns">
+<button class="btn top" id="order-save">✓ Spara ordning</button>
+<button class="btn top" id="order-cancel">✕ Avbryt</button>
 </span>
 </div>
 {banner_html}
@@ -1925,6 +2008,8 @@ class Handler(BaseHTTPRequestHandler):
             return
         if self.path == "/api/setup/fix":
             return self._handle_fix()
+        if self.path == "/api/order":
+            return self._handle_order()
         if self.path != "/api/action":
             self.send_response(404)
             self.end_headers()
@@ -1986,6 +2071,74 @@ class Handler(BaseHTTPRequestHandler):
             entry["alive"], entry["probe_detail"] = alive, pdetail
         self._json({"ok": ok, "detail": detail,
                     "alive": entry["alive"] if ok else None})
+
+    def _handle_order(self):
+        """Spara användarens ordning (drag-ordning) i registry.json."""
+        if TOKEN and not self._authorized():
+            self._json({"ok": False, "detail": "token krävs"}, code=401)
+            return
+        origin = self.headers.get("Origin", "")
+        allowed = {
+            f"https://{current_host()}",
+            f"http://127.0.0.1:{LOCAL_PORT}",
+            f"http://localhost:{LOCAL_PORT}",
+        }
+        if origin not in allowed:
+            self._json({"ok": False, "detail": "origin ej tillåten"}, code=403)
+            return
+        if self.view_mode() != "real":
+            self._json({"ok": False,
+                        "detail": "ordning kan bara ändras i riktig visning"},
+                       code=403)
+            return
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+            req = json.loads(self.rfile.read(length) or b"{}")
+            order = req.get("order")
+            if (not isinstance(order, list)
+                    or not all(isinstance(i, str) for i in order)):
+                raise ValueError("order måste vara en lista av id:n")
+        except Exception as e:
+            self._json({"ok": False, "detail": f"felaktig begäran: {e}"},
+                       code=400)
+            return
+        entries, _ = cached_entries()
+        known = {e["id"] for e in entries}
+        seen, new_order = set(), []
+        for eid in order:
+            if eid in known and eid not in seen:
+                seen.add(eid)
+                new_order.append(eid)
+        # Läs först; korrupt registry.json lämnas orört (skrivs aldrig
+        # över med en stub — datan kan inte återställas).
+        try:
+            with open(REGISTRY_FILE, encoding="utf-8") as f:
+                data = json.load(f)
+            if not isinstance(data, dict):
+                raise ValueError("registry.json är inte ett objekt")
+        except FileNotFoundError:
+            data = {}
+        except Exception as e:
+            self._json({"ok": False,
+                        "detail": f"registry.json är korrupt: {e}"},
+                       code=500)
+            return
+        try:
+            data["order"] = new_order
+            tmp = REGISTRY_FILE + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(data, f, ensure_ascii=False, indent=2)
+                f.write("\n")
+            os.replace(tmp, REGISTRY_FILE)
+        except OSError as e:
+            self._json({"ok": False, "detail": f"Kunde inte skriva: {e}"},
+                       code=500)
+            return
+        reload_registry()
+        _probe_cache["ts"] = 0.0  # ny ordning gäller direkt (ingen cache)
+        record_event("order", "Ordning", "spara", "panel",
+                     f"{len(new_order)} poster ordnade")
+        self._json({"ok": True, "detail": "Ordning sparad."})
 
     def log_message(self, fmt, *args):
         sys.stderr.write("[tailnet-index] %s\n" % (fmt % args))

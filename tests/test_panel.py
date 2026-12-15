@@ -300,5 +300,79 @@ class TestToken(Base):
         self.assertEqual(urllib.request.urlopen(req).status, 200)
 
 
+class TestOrder(Base):
+    """Drag-ordning: registry-ordning styr listan; /api/order sparar den."""
+
+    def _write_order(self, mod, order):
+        path = os.path.join(self.tmp, "registry.json")
+        with open(path, encoding="utf-8") as f:
+            reg = json.load(f)
+        reg["order"] = order
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(reg, f, ensure_ascii=False)
+        mod.reload_registry()
+
+    def test_default_sort_without_order(self):
+        mod, port = self.boot()
+        entries, _ = mod.collect_entries()
+        ids = [e["id"] for e in entries]
+        # Default: känd port numeriskt före direktposten (port+1).
+        self.assertEqual(ids, [str(port), "test-direkt"])
+
+    def test_registry_order_sorts_entries(self):
+        mod, port = self.boot()
+        self._write_order(mod, ["test-direkt", str(port)])
+        entries, _ = mod.collect_entries()
+        ids = [e["id"] for e in entries]
+        self.assertEqual(ids, ["test-direkt", str(port)])
+
+    def test_ids_outside_order_fall_back_after_ordered(self):
+        mod, port = self.boot()
+        self._write_order(mod, ["test-direkt"])
+        entries, _ = mod.collect_entries()
+        ids = [e["id"] for e in entries]
+        self.assertEqual(ids, ["test-direkt", str(port)])
+
+    def test_post_order_persists_and_keeps_other_keys(self):
+        mod, port = self.boot()
+        code, data = post(
+            f"http://127.0.0.1:{port}/api/order",
+            origin=f"http://127.0.0.1:{port}",
+            payload={"order": ["test-direkt", str(port)]})
+        self.assertEqual(code, 200)
+        self.assertTrue(data["ok"])
+        with open(os.path.join(self.tmp, "registry.json"), encoding="utf-8") as f:
+            reg = json.load(f)
+        self.assertEqual(reg["order"], ["test-direkt", str(port)])
+        self.assertIn("registry", reg)  # Befintliga nycklar lämnas orörda.
+        self.assertIn("direct", reg)
+        entries, _ = mod.collect_entries()
+        self.assertEqual([e["id"] for e in entries][0], "test-direkt")
+
+    def test_order_requires_origin(self):
+        mod, port = self.boot()
+        code, _ = post(f"http://127.0.0.1:{port}/api/order",
+                       payload={"order": ["test-direkt"]})
+        self.assertEqual(code, 403)
+
+    def test_order_blocked_outside_real_mode(self):
+        mod, port = self.boot()
+        code, data = post(
+            f"http://127.0.0.1:{port}/api/order", cookie="mode=example2",
+            origin=f"http://127.0.0.1:{port}",
+            payload={"order": ["test-direkt"]})
+        self.assertEqual(code, 403)
+        self.assertFalse(data["ok"])
+
+    def test_order_rejects_malformed_payload(self):
+        mod, port = self.boot()
+        code, data = post(
+            f"http://127.0.0.1:{port}/api/order",
+            origin=f"http://127.0.0.1:{port}",
+            payload={"order": "inte-en-lista"})
+        self.assertEqual(code, 400)
+        self.assertFalse(data["ok"])
+
+
 if __name__ == "__main__":
     unittest.main()
