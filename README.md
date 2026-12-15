@@ -65,6 +65,27 @@ tjänsten och verifierar `/healthz` på konfigurerad port. Vill du styra
 inställningarna först: kopiera exemplen, redigera, kör sedan skriptet —
 befintliga `config.json`/`registry.json` skrivs inte över.
 
+### Script-väg (utan systemd)
+
+Alternativet när systemd user-sessionen inte finns eller inte fungerar
+(t.ex. trasig `/run/user`):
+
+```bash
+bash scripts/autostart.sh            # cron @reboot → scripts/panel-start.sh
+bash scripts/autostart.sh --xdg      # XDG-autostart (desktop-inloggning)
+bash scripts/autostart.sh --status   # vad är installerat + panelhälsa
+bash scripts/autostart.sh --remove   # avinstallera
+```
+
+`panel-start.sh` är idempotent: den hälsokollör `/healthz` före start och
+startar aldrig en dubbellinstans (varken systemd, script eller manuell).
+`autostart.sh` nekar default-install när systemd-uniten är `enabled` —
+båda vägarna kapar om porten vid boot; `--force` tvingar.
+
+Vägarna är alternativ, inte tillägg: systemd ger auto-restart vid fel
+(`Restart=on-failure`), script-vägen ger boot-start utan systemd.
+tailscaled är system-tjänst och startas alltid av systems systemd.
+
 ### Manuellt
 
 1. `cp config.example.json config.json` och redigera (se nedan).
@@ -193,7 +214,11 @@ automatiskt.
 
 ## Drift
 
-- systemd user-unit; start vid boot kräver linger
+- **Två permanenta vägar:** systemd user-unit (rekommenderas —
+  `scripts/install.sh`; auto-restart vid fel) eller script-startare
+  (`scripts/autostart.sh` → cron @reboot/XDG-autostart — boot utan
+  systemd). Båda använder den idempotenta `scripts/panel-start.sh`.
+- systemd-vägen: start vid boot kräver linger
   (`loginctl enable-linger $USER`).
 - Hälsa: `curl http://127.0.0.1:<local_port>/healthz` → `ok` (porten
   kommer från config.json; healthz är öppen även med token satt).

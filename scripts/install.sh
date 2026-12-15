@@ -79,6 +79,26 @@ WantedBy=default.target
 EOF
 echo "  Genererade $UNIT (ExecStart dubbelciterad — rymd-säkra sökvägar)."
 
+# Förkontroll: svarar något redan på porten får enheten inte binda
+# (EADDRINUSE → Restart=on-failure → start-limit → tjänsten dör). Undantag:
+# uniten kör redan (install.sh omkörs) — restart nedan hanterar det.
+port_serves() {
+    "$PY" - "$PORT" <<'EOF'
+import sys, urllib.request
+try:
+    urllib.request.urlopen("http://127.0.0.1:{}/healthz".format(sys.argv[1]),
+                           timeout=2).read()
+except Exception:
+    sys.exit(1)
+EOF
+}
+if ! systemctl --user is-active --quiet tailnet-index && port_serves; then
+    echo "  Fel: något svarar redan på 127.0.0.1:$PORT — enheten kan inte binda" >&2
+    echo "  medan en annan instans lyssnar. Stoppa den först" >&2
+    echo "  (hitta processen: ss -tlnp | grep ':$PORT')." >&2
+    exit 1
+fi
+
 systemctl --user daemon-reload
 systemctl --user enable tailnet-index
 systemctl --user restart tailnet-index

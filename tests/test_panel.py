@@ -12,10 +12,11 @@ import sys
 import shutil
 import tempfile
 import threading
+import subprocess
 import unittest
 import urllib.error
 import urllib.request
-from http.server import ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 
 class QuietServer(ThreadingHTTPServer):
@@ -372,6 +373,70 @@ class TestOrder(Base):
             payload={"order": "inte-en-lista"})
         self.assertEqual(code, 400)
         self.assertFalse(data["ok"])
+
+
+SCRIPTS_DIR = os.path.join(os.path.dirname(PANEL), "scripts")
+PANEL_START = os.path.join(SCRIPTS_DIR, "panel-start.sh")
+AUTOSTART = os.path.join(SCRIPTS_DIR, "autostart.sh")
+INSTALL_SH = os.path.join(SCRIPTS_DIR, "install.sh")
+
+
+class _HealthzHandler(BaseHTTPRequestHandler):
+    """Dummy som svarar alla GET:er med 200 — räcker för hälsokoll-gripen."""
+
+    def do_GET(self):
+        self.send_response(200)
+        self.send_header("Content-Type", "text/plain")
+        self.end_headers()
+        self.wfile.write(b"ok")
+
+    def log_message(self, *args):
+        pass
+
+
+class TestPermanentDriftScripts(unittest.TestCase):
+    """Pinnar de två permanenta vägarna: skript-syntax, idempotent startare
+    (ingen dubbellinstans när porten serveras), autostart dry-run/status/remove
+    utan maskin-sidoeffekter."""
+
+    def test_scripts_pass_syntax_check(self):
+        for s in (INSTALL_SH, PANEL_START, AUTOSTART):
+            subprocess.run(["bash", "-n", s], check=True)
+
+    def test_panel_start_refuses_duplicate_when_port_serves(self):
+        srv = QuietServer(("127.0.0.1", 0), _HealthzHandler)
+        port = srv.server_address[1]
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.shutdown)
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
+        cfg = os.path.join(tmp, "config.json")
+        with open(cfg, "w", encoding="utf-8") as f:
+            json.dump({"local_port": port, "state_dir": tmp}, f)
+        env = dict(os.environ, TAILNET_INDEX_CONFIG=cfg)
+        r = subprocess.run(["bash", PANEL_START], env=env,
+                           capture_output=True, text=True, timeout=30)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("svarar redan", r.stdout)
+
+    def test_autostart_dry_run_and_status_report_without_writes(self):
+        for flag in ("--dry-run", "--status"):
+            r = subprocess.run(["bash", AUTOSTART, flag],
+                               capture_output=True, text=True, timeout=30)
+            self.assertEqual(r.returncode, 0, f"{flag}: {r.stderr}")
+        r = subprocess.run(["bash", AUTOSTART, "--dry-run"],
+                           capture_output=True, text=True, timeout=30)
+        self.assertIn("@reboot", r.stdout)
+        self.assertIn("panel-start.sh", r.stdout)
+
+    def test_autostart_remove_is_safe_noop_when_nothing_installed(self):
+        cur = subprocess.run(["crontab", "-l"], capture_output=True, text=True)
+        if "tailnet-index-autostart" in cur.stdout:
+            self.skipTest("cron-route är installerad — remove skulle ändra maskinen")
+        for _ in range(2):
+            r = subprocess.run(["bash", AUTOSTART, "--remove"],
+                               capture_output=True, text=True, timeout=30)
+            self.assertEqual(r.returncode, 0, r.stderr)
 
 
 if __name__ == "__main__":
