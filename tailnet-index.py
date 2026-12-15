@@ -1006,7 +1006,7 @@ main { max-width: 44rem; margin: 3rem auto; padding: 0 1rem; }
            gap: 0.8rem; flex-wrap: nowrap; }
 .topbtns { display: flex; gap: 0.4rem; flex: none; margin-top: 0.15rem; }
 /* ---- teman: subtil stämning (ackcent + glyph + datum) ---- */
-.top-right { display: flex; flex-direction: column; align-items: flex-end;
+.top-right { display: flex; flex-direction: column; align-items: flex-start;
              gap: 0.4rem; flex: none; }
 .theme-meta { display: flex; align-items: center; gap: 0.5rem;
               font-size: 0.95rem; color: #9aa0b4; flex: none; }
@@ -1562,9 +1562,9 @@ def sv_date(d):
 
 
 def sv_now(dt):
-    """Svenskt kort datum + klockslag: 'tis 15 dec 2026 14:32'."""
+    """Svenskt kort datum + klockslag: 'tis 15 dec 2026 - 14:32'."""
     return (f"{WEEKDAYS_SV[dt.weekday()]} {dt.day} "
-            f"{MONTHS_SV[dt.month - 1]} {dt.year} {dt.strftime('%H:%M')}")
+            f"{MONTHS_SV[dt.month - 1]} {dt.year} - {dt.strftime('%H:%M')}")
 
 # Exempel 1: fiktiva titlar i stabil ordning (samma uppsättning tjänster,
 # så screenshots från olika tidpunkter hänger ihop).

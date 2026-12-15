@@ -471,7 +471,7 @@ class TestThemeEngine(unittest.TestCase):
         # Klockslag med (2026-12-15 14:32) — deterministisk form.
         self.assertEqual(
             self.mod.sv_now(self.mod.datetime(2026, 12, 15, 14, 32)),
-            "tis 15 dec 2026 14:32")
+            "tis 15 dec 2026 - 14:32")
 
 
 class TestThemeHTTP(Base):
