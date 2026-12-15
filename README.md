@@ -39,6 +39,13 @@ Roten på din domän blir ett index — inte någon enskild apps sida.
   på `example.com` och antal). Maskningen görs på servern och gäller
   sidan, inbäddad JSON och API — kopieringsknapparna kan aldrig kopiera
   något som inte renderas.
+- **Teman** — subtil stämning: säsong-ackcent + glyph (🌸 ☀️ 🍂 ❄️) och
+  särdagar (Lucia, midsommarafton/dag med flyttande fredagsregel,
+  julafton, nyårsafton, May the 4th) plus valbart svenskt datumchip
+  ("tis 15 dec 2026") uppe till höger. Toggla per tema, per grupp eller
+  alla på `/theme`-sidan; sparas till config.json. Teman visas bara i
+  riktig + privacy-läge — exempel-lägena förblir rent (inbillade
+  världar).
 - **Setup & diagnos** (`/setup`) — självdiagnos av driftkraven med
   grön/röd + fix-knappar för det som går på användarnivå. Kommandona
   bakom knapparna är synliga i knapptiteln.
@@ -134,6 +141,7 @@ Alla nycklar är valfria (defaults tillämpas).
 | `lan_ip` | `""` | LAN-IP för `lan`-backenden; tomt = auto-detekterad |
 | `token` | `""` | valfri token — se säkerhetsmodell |
 | `registry_file` | `registry.json` | sökväg till registret; relativ = bredvid panelen |
+| `themes` | `{"disabled": [], "show_date": true}` | tema-inställningar — skrivs via `/theme`-sidan, inte för hand |
 
 Avancerat: `TAILNET_INDEX_CONFIG` och `TAILNET_INDEX_REGISTRY`
 överrider sökvägarna (används av testerna).
