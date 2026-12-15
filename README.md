@@ -1,5 +1,7 @@
 # tailnet-index
 
+[English](README.en.md) | **Svenska**
+
 En självständig kontrollpanel för en maskins lokala tjänster: indexsida
 med status (grön/röd punkt + upptid), start/stopp-menyer, händelsehistorik,
 setup-diagnos och en agentkontext klar att klistra in. Stdlib-bara Python,
@@ -104,6 +106,13 @@ tillgänglighet + händelser med källmärkning), ⇅ Ordning (dra upp/ner,
 sparas), 👁 Visning (växla läge).
 
 ![Temasidan — årstider, särdagar och datumchip](docs/screenshots/03-theme.png)
+
+**Setup & diagnos.** `/setup`-sidan visar självdiagnos av driftkraven
+(systemd, linger, serve-post, loggtkatalog) med grön/röd + fix-knappar
+för det som går på användarnivå. Kommandona bakom knapparna syns i
+knapptiteln. I skottet är sökvägar/adresser censurerade (publikt repo).
+
+![Setup & diagnos — självdiagnos (sökvägar/adresser censurerade)](docs/screenshots/04-setup.png)
 
 ## Snabbstart
 
