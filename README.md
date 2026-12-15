@@ -7,6 +7,16 @@ inga beroenden, ingen databas.
 
 Roten på din domän blir ett index — inte någon enskild apps sida.
 
+## Krav
+
+- **Python 3.8 eller nyare** — stdlib bara, inget pip. (Koden testas på
+  3.14; inga 3.9+-specifika funktioner används.)
+- **Linux med systemd user-session** för drift som tjänst. Panelen går
+  även att köra direkt: `python3 tailnet-index.py`.
+- **Tailscale valfritt** — behövs bara för exponeringsbackenden
+  `tailscale`. `local`, `lan` och `manual` fungerar utan.
+- `curl` valfritt — installskriptets hälsokontroll.
+
 ## Funktioner
 
 - **Status med upptid** — varje tjänst probas (HTTP GET mot loopback,
@@ -15,6 +25,8 @@ Roten på din domän blir ett index — inte någon enskild apps sida.
 - **Start/stopp per tjänst** — `=`-menyn kör det som är registrerat:
   systemd user-unit, eget kommando (fristående, loggat) eller SIGTERM via
   port. Kommandona kommer endast från registret, aldrig från anropet.
+  `conflicts_with` i registret vägrar start medan en angiven syster
+  lever — t.ex. regeln "bara prod eller test samtidigt".
 - **Händelsehistorik med källmärkning** — `start`/`stopp` *(panelen)*,
   `blev uppe`/`blev nere` *(mätt)*. Menyn visar vem/vad som startade och
   de senaste händelserna; 📊-knappen visar samlad tillgänglighet (7
@@ -37,39 +49,120 @@ Roten på din domän blir ett index — inte någon enskild apps sida.
 - **Loggvy** — "Visa logg" per tjänst: journal för systemd-units,
   fil för panelstartade tjänster.
 
-## Kom igång
+## Snabbstart
+
+### Med installskriptet
+
+```bash
+bash scripts/install.sh          # + --linger för start vid boot
+```
+
+Skriptet är icke-destruktivt: det kopierar `config.example.json` →
+`config.json` och `registry.example.json` → `registry.json` **bara om
+de inte redan finns**, genererar systemd-uniten med absoluta sökvägar
+(tidigare unit backupas som `tailnet-index.service.bak`), aktiverar
+tjänsten och verifierar `/healthz` på konfigurerad port. Vill du styra
+inställningarna först: kopiera exemplen, redigera, kör sedan skriptet —
+befintliga `config.json`/`registry.json` skrivs inte över.
+
+### Manuellt
 
 1. `cp config.example.json config.json` och redigera (se nedan).
 2. `cp registry.example.json registry.json` och fyll i dina tjänster.
-3. `cp tailnet-index.service ~/.config/systemd/user/ && systemctl --user
-   daemon-reload && systemctl --user enable --now tailnet-index`
-4. Start vid boot: `loginctl enable-linger $USER`
-5. Öppna `http://127.0.0.1:4430/` och kontrollera `/setup`.
+3. Skapa `~/.config/systemd/user/tailnet-index.service`:
+
+   ```ini
+   [Unit]
+   Description=Tailnet-index — kontrollpanel för maskinens tjänster
+   After=network-online.target
+   StartLimitIntervalSec=120
+   StartLimitBurst=3
+
+   [Service]
+   Type=simple
+   ExecStart=/usr/bin/env python3 /absolut/sokvag/tailnet-index.py
+   Restart=on-failure
+   RestartSec=3
+
+   [Install]
+   WantedBy=default.target
+   ```
+
+   (Mall: `tailnet-index.service` i repot. Skriv **ingen portargument**
+   i ExecStart — `local_port` i config.json är enda sanningskällan.)
+4. `systemctl --user daemon-reload && systemctl --user enable --now tailnet-index`
+5. Start vid boot: `loginctl enable-linger $USER`
+6. Öppna `http://127.0.0.1:4430/` (eller din `local_port`) och
+   kontrollera `/setup`.
 
 Tester: `python3 -m unittest discover -s tests`
 
 ## Konfiguration
 
-`config.json`:
+### config.json
 
-| Nyckel | Betydelse |
-|---|---|
-| `exposure` | `tailscale` · `local` · `lan` · `manual` — avgör hur externa URL:er beräknas |
-| `hostname` | externt hostname (tomt = härleds ur serve-status i tailscale-läget) |
-| `local_port` | panelens egen lyssnarport (default 4430) |
-| `state_dir` | var händelser/loggar/state bor (default `~/.local/state/tailnet-index`) |
-| `token` | valfri — sätts den krävs den för allt utom `/healthz` |
-| `registry_file` | sökväg till registret (default `registry.json` vid panelen) |
+Alla nycklar är valfria (defaults tillämpas).
 
-`registry.json` (schema och exempel: `registry.example.json`):
+| Nyckel | Default | Betydelse |
+|---|---|---|
+| `exposure` | `tailscale` | hur externa URL:er beräknas — se backends nedan |
+| `hostname` | `""` | externt hostname; tomt = härleds ur serve-status (tailscale-läget) eller `localhost` |
+| `local_port` | `4430` | panelens egen lyssnarport |
+| `state_dir` | `~/.local/state/tailnet-index` | händelser, loggar och state |
+| `opencode_state` | `~/.local/state/opencode/service.json` | default state-fil för poster med `url_state` |
+| `lan_ip` | `""` | LAN-IP för `lan`-backenden; tomt = auto-detekterad |
+| `token` | `""` | valfri token — se säkerhetsmodell |
+| `registry_file` | `registry.json` | sökväg till registret; relativ = bredvid panelen |
 
-- `registry` — loopback-tjänster (typiskt exponerade via en proxy):
-  `name`, `kind`, `desc` samt kontroll: `unit` **eller** `start`/`stop`
-  **eller** `stop_port`; valfritt `repo`, `cwd`, `note`.
-- `direct` — tjänster som binder `0.0.0.0`/offentligt IP själva: samma
-  fält + `port` (eller `url_state` för URL som läses live ur en annan
-  tjänsts state-fil); `scheme` om inte http; per-post `url` överrider
-  alltid.
+Avancerat: `TAILNET_INDEX_CONFIG` och `TAILNET_INDEX_REGISTRY`
+överrider sökvägarna (används av testerna).
+
+### registry.json — loopback vs direct
+
+Två sorters poster, valet avgör hur panelen når tjänsten:
+
+- **`registry` — loopback-tjänster.** Tjänsten lyssnar på loopback eller
+  ligger bakom en proxy. Panelen probas `127.0.0.1:<port>`; exponering
+  utåt sköts av exponeringsbackenden (tailscale serve, LAN, manuell
+  proxy). Fält: `name`, `kind`, `desc` + kontroll `unit` *eller*
+  `start`/`stop` *eller* `stop_port`; valfritt `repo`, `cwd`,
+  `note`, `conflicts_with`.
+- **`direct` — tjänster som binder `0.0.0.0`/tailnet-IP själva.**
+  Nås direkt utåt — ingen serve-post på samma port (ger EADDRINUSE i
+  tjänsten). Samma fält + `port` (eller `url_state` för URL som läses
+  live ur en state-fil med `url` + `pid`); `scheme` om inte http;
+  per-post `url` överrider alltid den beräknade URL:en.
+
+Kort exempel (fullständigt: `registry.example.json`):
+
+```json
+{
+  "registry": {
+    "5000": {
+      "name": "Min webbapp", "kind": "Webb-app",
+      "desc": "Loopback-tjänst bakom proxy",
+      "unit": "min-webbapp.service"
+    }
+  },
+  "direct": {
+    "min-api": {
+      "name": "Min API", "kind": "API-tjänst",
+      "desc": "Binder 0.0.0.0 själva",
+      "port": 8200, "unit": "min-api.service"
+    }
+  },
+  "self_ports": [443, 4430]
+}
+```
+
+`self_ports` — de portar panelen själv använder (panelens `local_port`
+och serve-roten 443) och utesluts från postlistan, så panelen inte
+hanterar sig själv.
+
+Start/stopp-kontrollerna: `unit` = `systemctl --user start/stop`;
+`start`/`stop` = argv-array (executable med absolut sökväg, ingen
+shell); `stop_port` = SIGTERM till processen på porten. `cwd` och
+`repo` får innehålla `~` (expanderas).
 
 ## Exponeringsbackends
 
@@ -77,7 +170,7 @@ Tester: `python3 -m unittest discover -s tests`
 |---|---|---|
 | `tailscale` | `https://<ts-hostname>:<port>/` | visas (serve-root, serve-poster) |
 | `local` | `http://127.0.0.1:<port>/` | hoppas över |
-| `lan` | `http://<lan-ip>:<port>/` | hoppas över |
+| `lan` | `http://<lan_ip>:<port>/` (auto-detekterad om `lan_ip` tomt) | hoppas över |
 | `manual` | per-post `url` (nginx, caddy, tunnel — panelen behöver inte veta) | hoppas över |
 
 Regeln bakom: en loopback-tjänst behöver en proxy för att nås utåt; en
@@ -102,9 +195,30 @@ automatiskt.
 
 - systemd user-unit; start vid boot kräver linger
   (`loginctl enable-linger $USER`).
-- Hälsa: `curl http://127.0.0.1:4430/healthz` → `ok`.
-- Panelstartade tjänster loggar till `<state_dir>/logs/<id>.log`.
+- Hälsa: `curl http://127.0.0.1:<local_port>/healthz` → `ok` (porten
+  kommer från config.json; healthz är öppen även med token satt).
+- Panelstartade tjänster loggar till `<state_dir>/logs/<id>.log`;
+  systemd-units journalas (`journalctl --user -u <unit>`).
 - Ändringar i `registry.json` läses om vid omstart av panelen.
+- Händelser och hjärtslag: `<state_dir>/events.jsonl` och
+  `samples.jsonl` (prunade till 500/5000 poster).
+
+## Felsökning
+
+- **Panelen startar inte:** `systemctl --user status tailnet-index` och
+  `journalctl --user -u tailnet-index -n 30`. Kontrollera att ExecStart
+  pekar på absolut sökväg till `tailnet-index.py` och rätt python3.
+- **Inte nåbar via ts.net-adressen:** `/setup` → raden "Serve-post för
+  roten" → fix-knappen (`tailscale serve --bg --https=443 …`).
+- **Tjänsten dör vid boot:** linger saknas — `loginctl enable-linger $USER`.
+- **Banner "registry saknas/trasig":** `registry.json` är borta eller
+  ogiltig JSON — jämför mot `registry.example.json`.
+- **Porten 4430 upptagen:** sätt `local_port` i config.json och se till
+  att uniten inte skickar ett portargument (config.json gäller).
+- **Token satt och glömt:** nollställ `token` i config.json och starta
+  om — ingen återställning finns medvetet.
+- **Tjänst visar rött men kör:** panelen probas `127.0.0.1:<port>` —
+  binder tjänsten annat interface/port, sätt `port`/`url` i registret.
 
 ## Licens
 

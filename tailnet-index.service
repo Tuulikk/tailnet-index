@@ -1,12 +1,18 @@
+# Mall för tailnet-index systemd user-unit.
+# scripts/install.sh genererar den faktiskt installerade uniten
+# (~/.config/systemd/user/tailnet-index.service) med absoluta sökvägar.
+# Manuell installation: kopiera filen och redigera ExecStart till absolut
+# sökväg till din kopia. Skriv inget portargument — local_port i
+# config.json är enda sanningskällan.
 [Unit]
-Description=Tailnet-index - rotsidan for tailnets exponerade projekt
+Description=Tailnet-index — kontrollpanel för maskinens tjänster
 After=network-online.target
 StartLimitIntervalSec=120
 StartLimitBurst=3
 
 [Service]
 Type=simple
-ExecStart=/usr/bin/python3 /mnt/secret-stash2/Drive/dev/Gnaw-Software/tailnet-index/tailnet-index.py 4430
+ExecStart=/usr/bin/env python3 /absolut/sokvag/tailnet-index.py
 Restart=on-failure
 RestartSec=3
 

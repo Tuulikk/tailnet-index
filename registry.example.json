@@ -1,5 +1,5 @@
 {
-  "_kommentar": "Kopiera till registry.json och fyll i dina tjänster. 'registry'-poster är loopback-tjänster (exponeras via tailscale serve), 'direct'-poster binder själv 0.0.0.0/tailnet-IP. Per-post 'url' överrider alltid beräknad URL — använd den för manuell exponering (nginx/caddy/tunnel). 'conflicts_with': [id] vägrar panelen starta posten medan den angivna systern lever — t.ex. regeln 'bara prod eller test samtidigt'.",
+  "_kommentar": "Kopiera till registry.json och fyll i dina tjänster. 'registry'-poster är loopback-tjänster (nås utåt via exponeringsbackenden — tailscale serve, LAN eller manuell proxy); 'direct'-poster binder själva 0.0.0.0/tailnet-IP och nås direkt. Per-post 'url' överrider alltid beräknad URL — använd den för manuell exponering (nginx/caddy/tunnel). 'conflicts_with': [id] vägrar panelen starta posten medan den angivna systern lever — t.ex. regeln 'bara prod eller test samtidigt'. 'cwd'/'repo' får innehålla ~ (expanderas).",
   "registry": {
     "5000": {
       "name": "Min Webb-app",
@@ -15,7 +15,6 @@
       "start": ["/usr/bin/bash", "start_api.sh"],
       "cwd": "~/dev/min-api",
       "stop_port": true,
-      "repo": "~/dev/min-api",
       "note": "Valfri notis som visas i (i)-overlayn."
     }
   },
@@ -28,13 +27,12 @@
       "unit": "min-direkta.service",
       "note": "0.0.0.0-tjänster får ingen serve-post på samma port (EADDRINUSE)."
     },
-    "open-code": {
-      "name": "OpenCode",
+    "min-dynamiska-port": {
+      "name": "Min tjänst med dynamisk port",
       "kind": "Agent-miljö",
       "desc": "URL läses live ur en state-fil (porten väljs dynamiskt)",
-      "url_state": "~/.local/state/opencode/service.json",
-      "unit": "opencode-agent.service",
-      "note": "Ingen stopp-knapp här om stoppet skulle döda aktiva sessioner."
+      "url_state": "~/dev/min-tjanst/state.json",
+      "note": "State-filen måste ha 'url' och 'pid'; död pid → posten visas nere."
     }
   },
   "self_ports": [443, 4430]

@@ -1,4 +1,5 @@
 {
+  "_kommentar": "Kopiera till config.json. Alla nycklar är valfria (defaults se README). exposure: tailscale|local|lan|manual — hur externa URL:er beräknas. hostname: tomt = härleds ur serve-status i tailscale-läget. local_port: panelens egen port — systemd-uniten ska inte skicka ett portargument (config.json gäller). token: om satt krävs för allt utom /healthz.",
   "exposure": "tailscale",
   "hostname": "",
   "local_port": 4430,
