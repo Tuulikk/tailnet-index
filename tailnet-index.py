@@ -1002,7 +1002,7 @@ body { margin: 0; background: #0d0f14; color: #e9eaf0;
        font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
        border-top: 3px solid var(--theme-accent, transparent); }
 main { max-width: 44rem; margin: 3rem auto; padding: 0 1rem; }
-.top-row { display: flex; align-items: center; justify-content: space-between;
+.top-row { display: flex; align-items: flex-start; justify-content: space-between;
            gap: 0.8rem; flex-wrap: nowrap; }
 .topbtns { display: flex; gap: 0.4rem; flex: none; margin-top: 0.15rem; }
 /* ---- teman: subtil stämning (ackcent + glyph + datum) ---- */
@@ -1760,6 +1760,7 @@ def render(entries, serve_error=None, mode="real"):
 <p class="sub">Projekt som går att nå via Tailscale (tailnet only). Grön punkt = svarar, röd = nere. <code>=</code> öppnar start/stopp, <code>i</code> visar hur projektet serveras.</p>
 </div>
 {theme_meta_html}
+</div>
 <div class="top-right">
 <span class="topbtns" id="view-btns">
 {theme_btn}
@@ -1772,7 +1773,6 @@ def render(entries, serve_error=None, mode="real"):
 <button class="btn top" id="order-save">✓ Spara ordning</button>
 <button class="btn top" id="order-cancel">✕ Avbryt</button>
 </span>
-</div>
 </div>
 {banner_html}
 <ul>

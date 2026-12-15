@@ -514,8 +514,8 @@ class TestThemeHTTP(Base):
         self.assertIn('href="/theme"', body)
         self.assertIn('class="date-chip"', body)   # show_date default true
         self.assertIn('class="theme-meta"', body)
-        # Temat är ett eget item i top-row, mellan titeln och knapparna
-        # (låst till höger via space-between) — ordningen pinas.
+        # Datumen är eget item uppe till höger i top-row (sist i raden);
+        # knapparna ligger på egen rad under. Ordningen pinas.
         self.assertLess(body.index('<h1>'), body.index('class="theme-meta"'))
         self.assertLess(body.index('class="theme-meta"'),
                         body.index('<div class="top-right">'))
