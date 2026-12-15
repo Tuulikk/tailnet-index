@@ -508,6 +508,10 @@ class TestThemeHTTP(Base):
         self.assertIn('href="/theme"', body)
         self.assertIn('class="date-chip"', body)   # show_date default true
         self.assertIn('class="theme-meta"', body)
+        # Temat ligger under titeln (i titel-diven), inte flytande i
+        # top-right — ordningen pinas (2026-12-15, placementsfix).
+        self.assertLess(body.index('class="theme-meta"'),
+                        body.index('<div class="top-right">'))
 
     def test_example_view_has_no_theme(self):
         mod, port = self.boot()

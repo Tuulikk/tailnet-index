@@ -1009,10 +1009,10 @@ main { max-width: 44rem; margin: 3rem auto; padding: 0 1rem; }
 .top-right { display: flex; flex-direction: column; align-items: flex-end;
              gap: 0.4rem; flex: none; }
 .theme-meta { display: flex; align-items: center; gap: 0.5rem;
-              font-size: 0.8rem; color: #8b90a3; }
-.theme-glyphs { font-size: 1rem; line-height: 1; }
+              font-size: 0.95rem; color: #9aa0b4; margin-top: 0.5rem; }
+.theme-glyphs { font-size: 1.15rem; line-height: 1; }
 .date-chip { background: #1c1f29; border: 1px solid #2b3040; border-radius: 999px;
-             padding: 0.15rem 0.6rem; white-space: nowrap; }
+             padding: 0.25rem 0.75rem; font-size: 0.95rem; white-space: nowrap; }
 .theme-group { margin: 1.2rem 0 0.4rem; font-size: 0.85rem; color: #8b90a3;
                text-transform: uppercase; letter-spacing: 0.05em; }
 .theme-list { display: grid; gap: 0.4rem; }
@@ -1751,9 +1751,9 @@ def render(entries, serve_error=None, mode="real"):
 <div>
 <h1>Tailnet{host_html}</h1>
 <p class="sub">Projekt som går att nå via Tailscale (tailnet only). Grön punkt = svarar, röd = nere. <code>=</code> öppnar start/stopp, <code>i</code> visar hur projektet serveras.</p>
+{theme_meta_html}
 </div>
 <div class="top-right">
-{theme_meta_html}
 <span class="topbtns" id="view-btns">
 {theme_btn}
 <button class="btn top" id="copy-all" title="Kopiera listan som text">⧉ Kopiera lista</button>
@@ -1976,7 +1976,7 @@ def render_theme(disabled, show_date):
 </div>
 {''.join(groups_html)}
 <div class="theme-group">Visning</div>
-<label class="theme-item"><input type="checkbox" id="show-date"{show_checked}><span>Visa datum (veckodag + datum + år, uppe till höger)</span></label>
+<label class="theme-item"><input type="checkbox" id="show-date"{show_checked}><span>Visa datum (veckodag + datum + år, under titeln)</span></label>
 <div class="theme-actions">
 <button class="btn" id="all-on">Alla på</button>
 <button class="btn" id="all-off">Alla av</button>
