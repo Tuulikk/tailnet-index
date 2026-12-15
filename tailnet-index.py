@@ -956,13 +956,20 @@ def history_summary(entries):
 
 
 def spawn_detached(argv, cwd=None, log_name=None):
-    """Starta fristående: egen session, stdout/stderr → loggfil."""
+    """Starta fristående: egen session, stdout/stderr → loggfil.
+    POSIX (linux+darwin): start_new_session (setsid). Windows:
+    CREATE_NEW_PROCESS_GROUP | DETACHED_PROCESS (start_new_session är
+    POSIX-only). Engångsstart — ingen omstartsloop (princip 3)."""
     os.makedirs(LOG_DIR, exist_ok=True)
     log = open(os.path.join(LOG_DIR, f"{log_name}.log"), "ab")
-    return subprocess.Popen(
-        argv, cwd=cwd, stdout=log, stderr=subprocess.STDOUT,
-        stdin=subprocess.DEVNULL, start_new_session=True,
-    )
+    kwargs = dict(argv=argv, cwd=cwd, stdout=log,
+                  stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
+    if _OS == "win32":
+        kwargs["creationflags"] = (subprocess.CREATE_NEW_PROCESS_GROUP
+                                   | subprocess.DETACHED_PROCESS)
+    else:  # linux + darwin (POSIX)
+        kwargs["start_new_session"] = True
+    return subprocess.Popen(**kwargs)
 
 
 def do_action(entry, action):
