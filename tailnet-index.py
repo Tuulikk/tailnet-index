@@ -36,6 +36,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from time import strftime
+from datetime import date, timedelta
 from urllib.parse import parse_qs, urlparse
 
 # ------------------------------------------------ konfig (config.json)
@@ -998,11 +999,30 @@ def public_entries(entries, privacy):
 PAGE_CSS = """
 * { box-sizing: border-box; }
 body { margin: 0; background: #0d0f14; color: #e9eaf0;
-       font-family: system-ui, -apple-system, "Segoe UI", sans-serif; }
+       font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+       border-top: 3px solid var(--theme-accent, transparent); }
 main { max-width: 44rem; margin: 3rem auto; padding: 0 1rem; }
 .top-row { display: flex; align-items: flex-start; justify-content: space-between;
            gap: 0.8rem; flex-wrap: wrap; }
 .topbtns { display: flex; gap: 0.4rem; flex: none; margin-top: 0.15rem; }
+/* ---- teman: subtil stämning (ackcent + glyph + datum) ---- */
+.top-right { display: flex; flex-direction: column; align-items: flex-end;
+             gap: 0.4rem; flex: none; }
+.theme-meta { display: flex; align-items: center; gap: 0.5rem;
+              font-size: 0.8rem; color: #8b90a3; }
+.theme-glyphs { font-size: 1rem; line-height: 1; }
+.date-chip { background: #1c1f29; border: 1px solid #2b3040; border-radius: 999px;
+             padding: 0.15rem 0.6rem; white-space: nowrap; }
+.theme-group { margin: 1.2rem 0 0.4rem; font-size: 0.85rem; color: #8b90a3;
+               text-transform: uppercase; letter-spacing: 0.05em; }
+.theme-list { display: grid; gap: 0.4rem; }
+.theme-item { display: flex; align-items: center; gap: 0.5rem;
+              background: #1c1f29; border: 1px solid #2b3040; border-radius: 8px;
+              padding: 0.5rem 0.7rem; cursor: pointer; }
+.theme-item input { accent-color: var(--theme-accent, #e2a83d); }
+.theme-actions { display: flex; gap: 0.5rem; margin-top: 1rem; flex-wrap: wrap; }
+.theme-status { margin-top: 0.6rem; font-size: 0.85rem; color: #8b90a3;
+                min-height: 1.2em; }
 .btn.top { width: auto; height: 30px; padding: 0 0.75rem; font-size: 0.82rem;
            border-radius: 999px; white-space: nowrap;
            text-decoration: none; font-weight: normal; }
@@ -1429,6 +1449,117 @@ _MODE_LABELS = {"real": "riktig", "privacy": "privacy",
 _MODE_EMOJI = {"real": "👁", "privacy": "🙈",
                "example1": "🎭", "example2": "🎭"}
 
+# ------------------------------------------------- teman: säsong + särdagar
+# Subtil stämning (som Google Doodles men för en dashboard man tittar på
+# dagligen: ackcent + glyph, inte full takeover). Server-side-beräkning →
+# säkerhetsmodellen orörd (maskering förblir server-side). Teman visas bara
+# i riktig + privacy-läge — exempel-lägena är inbillade världar. Varje tema
+# kan senare få eget `level` (subtil/medium/kraftig); iteration 1 är allt
+# subtilt.
+
+WEEKDAYS_SV = ("mån", "tis", "ons", "tors", "fre", "lör", "sön")
+MONTHS_SV = ("jan", "feb", "mar", "apr", "maj", "jun",
+             "jul", "aug", "sep", "okt", "nov", "dec")
+
+
+def _midsummer_eve(year):
+    """Midsommarafton: fredagen mellan 19–25 juni."""
+    for d in range(19, 26):
+        dt = date(year, 6, d)
+        if dt.weekday() == 4:
+            return dt
+    return None
+
+
+def _midsummer_day(year):
+    """Midsommardagen: dagen efter midsommarafton (lördag 20–26 juni)."""
+    eve = _midsummer_eve(year)
+    return eve + timedelta(days=1) if eve else None
+
+
+def _easter(year):
+    """Påskdagen (Anonymous Gregorian-algoritm) — för framtida påsk-teman."""
+    a, b, c = year % 19, year // 100, year % 100
+    d, e, f = b // 4, b % 4, (b + 8) // 25
+    g = (b - f + 1) // 3
+    h = (19 * a + b - d - g + 15) % 30
+    i, k = c // 4, c % 4
+    lvl = (32 + 2 * e + 2 * i - h - k) % 7
+    m = (a + 11 * h + 22 * lvl) // 451
+    month = (h + lvl - 7 * m + 114) // 31
+    day = (h + lvl - 7 * m + 114) % 31 + 1
+    return date(year, month, day)
+
+
+_MOVABLE = {"midsummer_eve": _midsummer_eve,
+            "midsummer_day": _midsummer_day,
+            "easter": _easter}
+
+# group "season" (exakt en aktiv gången) eller "day" (datum-bunden).
+# Day-teman overrider säsongs-ackcent (mer specifik).
+THEMES = [
+    {"id": "season-spring", "name": "Vår", "group": "season", "glyph": "🌸",
+     "accent": "#7fb069", "range": ((3, 1), (5, 31))},
+    {"id": "season-summer", "name": "Sommar", "group": "season", "glyph": "☀️",
+     "accent": "#e9b44c", "range": ((6, 1), (8, 31))},
+    {"id": "season-autumn", "name": "Höst", "group": "season", "glyph": "🍂",
+     "accent": "#c16635", "range": ((9, 1), (11, 30))},
+    {"id": "season-winter", "name": "Vinter", "group": "season", "glyph": "❄️",
+     "accent": "#6b9bd1", "range": ((12, 1), (2, 29))},
+    {"id": "lucia", "name": "Lucia", "group": "day", "glyph": "🕯️",
+     "accent": "#f4d35e", "fixed": (12, 13)},
+    {"id": "midsummer-eve", "name": "Midsommarafton", "group": "day", "glyph": "🌻",
+     "accent": "#f4d35e", "movable": "midsummer_eve"},
+    {"id": "midsummer-day", "name": "Midsommardagen", "group": "day", "glyph": "🌻",
+     "accent": "#f4d35e", "movable": "midsummer_day"},
+    {"id": "julafton", "name": "Julafton", "group": "day", "glyph": "🎄",
+     "accent": "#2e7d46", "fixed": (12, 24)},
+    {"id": "nyarafton", "name": "Nyårsafton", "group": "day", "glyph": "🎆",
+     "accent": "#9b59b6", "fixed": (12, 31)},
+    {"id": "may-fourth", "name": "May the 4th", "group": "day", "glyph": "⭐",
+     "accent": "#c0392b", "fixed": (5, 4)},
+]
+
+THEME_GROUPS = (("season", "Årstider"), ("day", "Särdagar"))
+
+
+def _in_md_range(d, start, end):
+    """(månad, dag) inom intervall? Årsomslutning hanteras (vinter dec–feb)."""
+    md = (d.month, d.day)
+    if start <= end:
+        return start <= md <= end
+    return md >= start or md <= end
+
+
+def theme_active(t, d):
+    if "range" in t:
+        return _in_md_range(d, t["range"][0], t["range"][1])
+    if "fixed" in t:
+        return (d.month, d.day) == t["fixed"]
+    if "movable" in t:
+        fn = _MOVABLE.get(t["movable"])
+        return bool(fn) and fn(d.year) == d
+    return False
+
+
+def theme_settings():
+    """Tema-inställningar ur CFG: inaktiverade tema-id:n + om datum visas."""
+    ts = CFG.get("themes")
+    ts = ts if isinstance(ts, dict) else {}
+    disabled = {x for x in ts.get("disabled", []) if isinstance(x, str)}
+    show_date = bool(ts.get("show_date", True))
+    return disabled, show_date
+
+
+def active_themes(d, disabled):
+    """Teman aktiva datum d som inte är inaktiverade."""
+    return [t for t in THEMES if t["id"] not in disabled and theme_active(t, d)]
+
+
+def sv_date(d):
+    """Svenskt kort datum: 'tis 15 dec 2026'."""
+    return f"{WEEKDAYS_SV[d.weekday()]} {d.day} {MONTHS_SV[d.month - 1]} {d.year}"
+
 # Exempel 1: fiktiva titlar i stabil ordning (samma uppsättning tjänster,
 # så screenshots från olika tidpunkter hänger ihop).
 EXAMPLE1_NAMES = ["Rökbay", "Nattmur", "Solvind", "Fjällväv", "Månprotokoll",
@@ -1575,6 +1706,31 @@ def render(entries, serve_error=None, mode="real"):
     order_btn = ('<button class="btn top" id="order-btn" '
                  'title="Ändra ordningen — dra upp eller ner">⇅ Ordning</button>'
                  if mode == "real" else "")
+    # teman: subtil stämning — bara i riktig + privacy (exempel = inbillad värld)
+    theme_accent = ""
+    theme_meta_html = ""
+    theme_btn = ""
+    if mode in ("real", "privacy"):
+        today = date.today()
+        disabled, show_date = theme_settings()
+        active = active_themes(today, disabled)
+        day_themes = [t for t in active if t["group"] == "day"]
+        season_themes = [t for t in active if t["group"] == "season"]
+        accent_src = day_themes or season_themes
+        if accent_src:
+            theme_accent = accent_src[-1].get("accent", "")
+        glyphs = "".join(t["glyph"] for t in active)
+        meta_parts = []
+        if glyphs:
+            meta_parts.append(f'<span class="theme-glyphs">{glyphs}</span>')
+        if show_date:
+            meta_parts.append(f'<span class="date-chip">{sv_date(today)}</span>')
+        if meta_parts:
+            theme_meta_html = '<span class="theme-meta">' + "".join(meta_parts) + "</span>"
+        if mode == "real":
+            theme_btn = ('<a class="btn top" href="/theme" '
+                         'title="Temainställningar — årstider och särdagar">🎨 Teman</a>')
+    body_style = f' style="--theme-accent:{theme_accent}"' if theme_accent else ""
     entries_json = json.dumps(
         {e["id"]: e for e in entries}, ensure_ascii=False, default=str
     )
@@ -1589,14 +1745,17 @@ def render(entries, serve_error=None, mode="real"):
 <title>Tailnet{host_html}</title>
 <style>{PAGE_CSS}</style>
 </head>
-<body>
+<body{body_style}>
 <main>
 <div class="top-row">
 <div>
 <h1>Tailnet{host_html}</h1>
 <p class="sub">Projekt som går att nå via Tailscale (tailnet only). Grön punkt = svarar, röd = nere. <code>=</code> öppnar start/stopp, <code>i</code> visar hur projektet serveras.</p>
 </div>
+<div class="top-right">
+{theme_meta_html}
 <span class="topbtns" id="view-btns">
+{theme_btn}
 <button class="btn top" id="copy-all" title="Kopiera listan som text">⧉ Kopiera lista</button>
 {hist_btn}
 {order_btn}
@@ -1606,6 +1765,7 @@ def render(entries, serve_error=None, mode="real"):
 <button class="btn top" id="order-save">✓ Spara ordning</button>
 <button class="btn top" id="order-cancel">✕ Avbryt</button>
 </span>
+</div>
 </div>
 {banner_html}
 <ul>
@@ -1723,6 +1883,110 @@ def render_notice(text):
 <div class="banner">{html.escape(text)}</div>
 <p><a href="/mode/real">Växla till riktig visning</a> · <a href="/">← Tillbaka till panelen</a></p>
 </main></body></html>"""
+
+
+THEME_JS = """
+const statusEl = document.getElementById('status');
+function syncGroups() {
+  document.querySelectorAll('[data-group-toggle]').forEach(gt => {
+    const gid = gt.dataset.groupToggle;
+    const boxes = [...document.querySelectorAll('[data-group="' + gid + '"] [data-theme-id]')];
+    gt.checked = boxes.length > 0 && boxes.every(b => b.checked);
+  });
+}
+document.querySelectorAll('[data-group-toggle]').forEach(gt => {
+  gt.addEventListener('change', () => {
+    const gid = gt.dataset.groupToggle;
+    document.querySelectorAll('[data-group="' + gid + '"] [data-theme-id]').forEach(b => { b.checked = gt.checked; });
+  });
+});
+document.querySelectorAll('[data-theme-id]').forEach(b => b.addEventListener('change', syncGroups));
+document.getElementById('all-on').addEventListener('click', () => {
+  document.querySelectorAll('[data-theme-id]').forEach(b => { b.checked = true; });
+  syncGroups();
+});
+document.getElementById('all-off').addEventListener('click', () => {
+  document.querySelectorAll('[data-theme-id]').forEach(b => { b.checked = false; });
+  syncGroups();
+});
+document.getElementById('save').addEventListener('click', async () => {
+  const disabled = [...document.querySelectorAll('[data-theme-id]')]
+    .filter(b => !b.checked).map(b => b.dataset.themeId);
+  const showDate = document.getElementById('show-date').checked;
+  statusEl.textContent = 'Sparar…';
+  try {
+    const r = await fetch('/api/theme', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ disabled, show_date: showDate }),
+    });
+    const d = await r.json();
+    statusEl.textContent = d.detail || (d.ok ? 'Sparat.' : 'Misslyckades.');
+    if (d.ok) setTimeout(() => { location.href = '/'; }, 700);
+  } catch (e) {
+    statusEl.textContent = 'Fel: ' + e.message;
+  }
+});
+syncGroups();
+"""
+
+
+def render_theme(disabled, show_date):
+    """Tema-sida: toggla teman per tema/grupp/alla + datumvisning.
+    Sparas via /api/theme (skyddad som /api/order)."""
+    disabled = set(disabled)
+    today = date.today()
+    season = next((t for t in THEMES if t["group"] == "season"
+                   and theme_active(t, today)), None)
+    body_style = (f' style="--theme-accent:{season["accent"]}"' if season else "")
+    groups_html = []
+    for gid, glabel in THEME_GROUPS:
+        group_themes = [t for t in THEMES if t["group"] == gid]
+        all_on = all(t["id"] not in disabled for t in group_themes)
+        items = []
+        for t in group_themes:
+            checked = "" if t["id"] not in disabled else " checked"
+            items.append(
+                f'<label class="theme-item" data-group="{gid}">'
+                f'<input type="checkbox" data-theme-id="{html.escape(t["id"])}"'
+                f'{checked}><span class="glyph">{t["glyph"]}</span>'
+                f'<span>{html.escape(t["name"])}</span></label>')
+        groups_html.append(
+            f'<div class="theme-group" data-group="{gid}">'
+            f'<label><input type="checkbox" data-group-toggle="{gid}"'
+            f'{" checked" if all_on else ""}> {html.escape(glabel)}'
+            f' (toggle alla)</label></div>'
+            f'<div class="theme-list">{"".join(items)}</div>')
+    show_checked = " checked" if show_date else ""
+    return f"""<!doctype html>
+<html lang="sv">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Teman — Tailnet</title><style>{PAGE_CSS}</style>
+</head>
+<body{body_style}>
+<main>
+<div class="top-row">
+<div>
+<h1>Teman</h1>
+<p class="sub">Säsongvariation och särdagar — subtil stämning. Toggla per tema, per grupp eller alla. Sparas till config.json.</p>
+</div>
+<span class="topbtns"><a class="btn top" href="/">← Tillbaka till panelen</a></span>
+</div>
+{''.join(groups_html)}
+<div class="theme-group">Visning</div>
+<label class="theme-item"><input type="checkbox" id="show-date"{show_checked}><span>Visa datum (veckodag + datum + år, uppe till höger)</span></label>
+<div class="theme-actions">
+<button class="btn" id="all-on">Alla på</button>
+<button class="btn" id="all-off">Alla av</button>
+<button class="btn" id="save">Spara</button>
+</div>
+<div class="theme-status" id="status"></div>
+</main>
+<script>{THEME_JS}</script>
+</body>
+</html>"""
 
 
 # cache för prober (sidan + /api/status delar 5 s)
@@ -1934,6 +2198,22 @@ class Handler(BaseHTTPRequestHandler):
             entries, _ = cached_entries()
             self._json(history_summary(entries))
             return
+        if self.path == "/theme":
+            # Tema-sida:inställningssida — riktig visning (sparing guarded via /api/theme)
+            mode = self.view_mode()
+            if mode != "real":
+                body = render_notice(
+                    "Tema-sidan finns bara i riktig visning.").encode("utf-8")
+            else:
+                disabled, show_date = theme_settings()
+                body = render_theme(disabled, show_date).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Cache-Control", "no-cache")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
         if self.path not in ("/", "/index.html"):
             self.send_response(404)
             self.end_headers()
@@ -2020,6 +2300,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._handle_fix()
         if self.path == "/api/order":
             return self._handle_order()
+        if self.path == "/api/theme":
+            return self._handle_theme()
         if self.path != "/api/action":
             self.send_response(404)
             self.end_headers()
@@ -2149,6 +2431,68 @@ class Handler(BaseHTTPRequestHandler):
         record_event("order", "Ordning", "spara", "panel",
                      f"{len(new_order)} poster ordnade")
         self._json({"ok": True, "detail": "Ordning sparad."})
+
+    def _handle_theme(self):
+        """Spara tema-inställningar (inaktiva teman + datumvisning) i
+        config.json. Skyddad som /api/order: token + same-origin + riktig
+        visning. Korrupt config.json lämnas orört (skrivs aldrig över med stub)."""
+        if TOKEN and not self._authorized():
+            self._json({"ok": False, "detail": "token krävs"}, code=401)
+            return
+        origin = self.headers.get("Origin", "")
+        allowed = {
+            f"https://{current_host()}",
+            f"http://127.0.0.1:{LOCAL_PORT}",
+            f"http://localhost:{LOCAL_PORT}",
+        }
+        if origin not in allowed:
+            self._json({"ok": False, "detail": "origin ej tillåten"}, code=403)
+            return
+        if self.view_mode() != "real":
+            self._json({"ok": False,
+                        "detail": "teman kan bara ändras i riktig visning"},
+                       code=403)
+            return
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+            req = json.loads(self.rfile.read(length) or b"{}")
+            disabled = req.get("disabled")
+            show_date = req.get("show_date")
+            if (not isinstance(disabled, list)
+                    or not all(isinstance(i, str) for i in disabled)):
+                raise ValueError("disabled måste vara en lista av id:n")
+            if not isinstance(show_date, bool):
+                raise ValueError("show_date måste vara bool")
+        except Exception as e:
+            self._json({"ok": False, "detail": f"felaktig begäran: {e}"},
+                       code=400)
+            return
+        known = {t["id"] for t in THEMES}
+        disabled = [i for i in disabled if i in known]  # filter okända id:n
+        try:
+            with open(CONFIG_FILE, encoding="utf-8") as f:
+                data = json.load(f)
+            if not isinstance(data, dict):
+                raise ValueError("config.json är inte ett objekt")
+        except FileNotFoundError:
+            data = {}
+        except Exception as e:
+            self._json({"ok": False,
+                        "detail": f"config.json är korrupt: {e}"}, code=500)
+            return
+        try:
+            data["themes"] = {"disabled": disabled, "show_date": show_date}
+            tmp = CONFIG_FILE + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(data, f, ensure_ascii=False, indent=2)
+                f.write("\n")
+            os.replace(tmp, CONFIG_FILE)
+        except OSError as e:
+            self._json({"ok": False, "detail": f"Kunde inte skriva: {e}"},
+                       code=500)
+            return
+        CFG["themes"] = {"disabled": disabled, "show_date": show_date}
+        self._json({"ok": True, "detail": "Teman sparade."})
 
     def log_message(self, fmt, *args):
         sys.stderr.write("[tailnet-index] %s\n" % (fmt % args))

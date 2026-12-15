@@ -8,6 +8,7 @@ Kör: python3 -m unittest discover -s tests -v
 import importlib.util
 import json
 import os
+import re
 import sys
 import shutil
 import tempfile
@@ -16,6 +17,7 @@ import subprocess
 import unittest
 import urllib.error
 import urllib.request
+from datetime import date
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 
@@ -371,6 +373,229 @@ class TestOrder(Base):
             f"http://127.0.0.1:{port}/api/order",
             origin=f"http://127.0.0.1:{port}",
             payload={"order": "inte-en-lista"})
+        self.assertEqual(code, 400)
+        self.assertFalse(data["ok"])
+
+
+class TestThemeEngine(unittest.TestCase):
+    """Tema-motorn: vilka teman som är aktiva ett visst datum — säsonger,
+    floaterande helger (midsommar/påsk), skottår och inaktivering.
+    Importerar panelen en gång med ren config (ingen server behövs)."""
+
+    @classmethod
+    def setUpClass(cls):
+        tmp = tempfile.mkdtemp(prefix="themeengine-")
+        cfg = os.path.join(tmp, "config.json")
+        with open(cfg, "w", encoding="utf-8") as f:
+            json.dump({"exposure": "tailscale", "hostname": HOSTNAME}, f)
+        os.environ["TAILNET_INDEX_CONFIG"] = cfg
+        spec = importlib.util.spec_from_file_location("themeengine", PANEL)
+        cls.mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cls.mod)
+        cls.addClassCleanup(shutil.rmtree, tmp, True)
+
+    def ids(self, iso, disabled=()):
+        y, m, d = (int(x) for x in iso.split("-"))
+        return [t["id"] for t in self.mod.active_themes(
+            date(y, m, d), set(disabled))]
+
+    def test_midsummer_follows_friday_rule(self):
+        # Midsommarafton = fredagen mellan 19–25 juni;
+        # midsommardagen = dagen efter.
+        expect = {2020: ("2020-06-19", "2020-06-20"),
+                  2025: ("2025-06-20", "2025-06-21"),
+                  2026: ("2026-06-19", "2026-06-20")}
+        for year, (eve, day) in expect.items():
+            self.assertEqual(str(self.mod._midsummer_eve(year)), eve)
+            self.assertEqual(str(self.mod._midsummer_day(year)), day)
+
+    def test_easter_algorithm(self):
+        self.assertEqual(str(self.mod._easter(2025)), "2025-04-20")
+        self.assertEqual(str(self.mod._easter(2026)), "2026-04-05")
+
+    def test_each_date_has_exactly_one_season(self):
+        for iso in ("2026-01-15", "2026-03-01", "2026-05-31", "2026-06-01",
+                    "2026-08-31", "2026-09-01", "2026-11-30", "2026-12-01",
+                    "2026-12-31"):
+            seasons = [t for t in self.mod.active_themes(
+                date.fromisoformat(iso), set()) if t["group"] == "season"]
+            self.assertEqual(len(seasons), 1,
+                             f"{iso}: {len(seasons)} årstider aktiva")
+
+    def test_winter_wraps_year_end(self):
+        # Vinter är dec–feb: januari och februari tillhör vintern, mars inte.
+        self.assertIn("season-winter", self.ids("2026-01-15"))
+        self.assertIn("season-winter", self.ids("2026-02-28"))
+        self.assertNotIn("season-winter", self.ids("2026-03-01"))
+
+    def test_leap_day_is_valid_winter_date(self):
+        # 2024-02-29 finns (skottår) och är vinter.
+        self.assertEqual(self.ids("2024-02-29"), ["season-winter"])
+
+    def test_day_themes_combine_with_season(self):
+        self.assertEqual(self.ids("2026-12-13"), ["season-winter", "lucia"])
+        self.assertEqual(self.ids("2026-06-19"),
+                         ["season-summer", "midsummer-eve"])
+        self.assertEqual(self.ids("2026-06-20"),
+                         ["season-summer", "midsummer-day"])
+        self.assertEqual(self.ids("2026-05-04"),
+                         ["season-spring", "may-fourth"])
+        self.assertEqual(self.ids("2026-12-24"),
+                         ["season-winter", "julafton"])
+        self.assertEqual(self.ids("2026-12-31"),
+                         ["season-winter", "nyarafton"])
+
+    def test_plain_dates_have_only_season(self):
+        self.assertEqual(self.ids("2026-07-15"), ["season-summer"])
+        self.assertEqual(self.ids("2026-10-01"), ["season-autumn"])
+
+    def test_disabled_themes_are_excluded(self):
+        self.assertEqual(self.ids("2026-12-13", {"lucia"}), ["season-winter"])
+        self.assertEqual(self.ids("2026-12-13", {"season-winter"}), ["lucia"])
+        dis = {t["id"] for t in self.mod.THEMES}
+        self.assertEqual(self.ids("2026-12-13", dis), [])
+
+    def test_theme_settings_defaults(self):
+        # config.json utan themes-nyckel → alla teman aktiva, datum visas.
+        disabled, show_date = self.mod.theme_settings()
+        self.assertEqual(disabled, set())
+        self.assertTrue(show_date)
+
+    def test_sv_date_format(self):
+        self.assertEqual(self.mod.sv_date(date(2026, 12, 15)),
+                         "tis 15 dec 2026")
+        self.assertEqual(self.mod.sv_date(date(2026, 6, 19)),
+                         "fre 19 jun 2026")
+
+
+class TestThemeHTTP(Base):
+    """Tema-ytan: /theme-sidan, /api/theme-sparning och att exempel-lägena
+    förblir rent. Griparna skiljer på element (class="…") och CSS-regler —
+    PAGE_CSS innehåller .date-chip/.theme-glyphs på alla sidor."""
+
+    ALL_IDS = ("season-spring", "season-summer", "season-autumn",
+               "season-winter", "lucia", "midsummer-eve", "midsummer-day",
+               "julafton", "nyarafton", "may-fourth")
+
+    def body_tag(self, body):
+        # Precisionskontroll: <body>-taggen själv. En grep efter
+        # --theme-accent matchar annars CSS-regeln var(--theme-accent,…)
+        # som finns på varje sida (false positive, verifierat live).
+        return re.search(r"<body[^>]*>", body).group(0)
+
+    def test_theme_page_lists_all_themes_and_group_toggles(self):
+        mod, port = self.boot()
+        code, body = self.get(port, "/theme")
+        self.assertEqual(code, 200)
+        for tid in self.ALL_IDS:
+            self.assertIn(f'data-theme-id="{tid}"', body)
+        self.assertIn('data-group-toggle="season"', body)
+        self.assertIn('data-group-toggle="day"', body)
+        self.assertIn('id="show-date"', body)
+        self.assertIn('id="save"', body)
+
+    def test_theme_page_blocked_outside_real_mode(self):
+        mod, port = self.boot()
+        code, body = self.get(port, "/theme", cookie="mode=example2")
+        self.assertEqual(code, 200)
+        self.assertIn("riktig visning", body)
+        self.assertNotIn("data-theme-id", body)
+
+    def test_real_view_carries_theme_elements(self):
+        mod, port = self.boot()
+        code, body = self.get(port, "/")
+        self.assertEqual(code, 200)
+        self.assertIn('href="/theme"', body)
+        self.assertIn('class="date-chip"', body)   # show_date default true
+        self.assertIn('class="theme-meta"', body)
+
+    def test_example_view_has_no_theme(self):
+        mod, port = self.boot()
+        code, body = self.get(port, "/", cookie="mode=example2")
+        self.assertEqual(code, 200)
+        self.assertNotIn('class="date-chip"', body)
+        self.assertNotIn('class="theme-glyphs"', body)
+        self.assertNotIn("--theme-accent", self.body_tag(body))
+
+    def test_privacy_view_keeps_theme(self):
+        mod, port = self.boot()
+        code, body = self.get(port, "/", cookie="mode=privacy")
+        self.assertEqual(code, 200)
+        self.assertIn("--theme-accent", self.body_tag(body))
+        self.assertNotIn('href="/theme"', body)  # inställningsknapp är real-only
+
+    def test_post_theme_requires_origin(self):
+        mod, port = self.boot()
+        code, data = post(f"http://127.0.0.1:{port}/api/theme",
+                          payload={"disabled": [], "show_date": True})
+        self.assertEqual(code, 403)
+
+    def test_post_theme_blocked_outside_real_mode(self):
+        mod, port = self.boot()
+        code, data = post(
+            f"http://127.0.0.1:{port}/api/theme", cookie="mode=example2",
+            origin=f"http://127.0.0.1:{port}",
+            payload={"disabled": [], "show_date": True})
+        self.assertEqual(code, 403)
+        self.assertFalse(data["ok"])
+
+    def test_post_theme_persists_and_keeps_other_keys(self):
+        mod, port = self.boot()
+        code, data = post(
+            f"http://127.0.0.1:{port}/api/theme",
+            origin=f"http://127.0.0.1:{port}",
+            payload={"disabled": ["lucia"], "show_date": False})
+        self.assertEqual(code, 200)
+        self.assertTrue(data["ok"])
+        with open(os.path.join(self.tmp, "config.json"), encoding="utf-8") as f:
+            cfg = json.load(f)
+        self.assertEqual(cfg["themes"], {"disabled": ["lucia"],
+                                         "show_date": False})
+        self.assertEqual(cfg["exposure"], "tailscale")  # befintliga nycklar orörda
+        self.assertEqual(cfg["hostname"], HOSTNAME)
+        self.assertEqual(cfg["token"], "")
+        # Live-åter spegling: allt avstängt → ingen accent, glypher eller datum.
+        code, data = post(
+            f"http://127.0.0.1:{port}/api/theme",
+            origin=f"http://127.0.0.1:{port}",
+            payload={"disabled": list(self.ALL_IDS), "show_date": False})
+        self.assertEqual(code, 200)
+        _, body = self.get(port, "/")
+        self.assertNotIn("--theme-accent", self.body_tag(body))
+        self.assertNotIn('class="theme-glyphs"', body)
+        self.assertNotIn('class="date-chip"', body)
+        # Återställ default → datumchip tillbaka.
+        code, data = post(
+            f"http://127.0.0.1:{port}/api/theme",
+            origin=f"http://127.0.0.1:{port}",
+            payload={"disabled": [], "show_date": True})
+        self.assertEqual(code, 200)
+        _, body = self.get(port, "/")
+        self.assertIn('class="date-chip"', body)
+
+    def test_post_theme_filters_unknown_ids(self):
+        mod, port = self.boot()
+        code, data = post(
+            f"http://127.0.0.1:{port}/api/theme",
+            origin=f"http://127.0.0.1:{port}",
+            payload={"disabled": ["lucia", "no-such-theme"], "show_date": True})
+        self.assertEqual(code, 200)
+        with open(os.path.join(self.tmp, "config.json"), encoding="utf-8") as f:
+            cfg = json.load(f)
+        self.assertEqual(cfg["themes"]["disabled"], ["lucia"])
+
+    def test_post_theme_rejects_malformed_payload(self):
+        mod, port = self.boot()
+        code, data = post(
+            f"http://127.0.0.1:{port}/api/theme",
+            origin=f"http://127.0.0.1:{port}",
+            payload={"disabled": "inte-en-lista", "show_date": True})
+        self.assertEqual(code, 400)
+        self.assertFalse(data["ok"])
+        code, data = post(
+            f"http://127.0.0.1:{port}/api/theme",
+            origin=f"http://127.0.0.1:{port}",
+            payload={"disabled": [], "show_date": "ja"})
         self.assertEqual(code, 400)
         self.assertFalse(data["ok"])
 
