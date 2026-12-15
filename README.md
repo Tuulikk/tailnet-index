@@ -42,7 +42,7 @@ Roten på din domän blir ett index — inte någon enskild apps sida.
 - **Teman** — subtil stämning: säsong-ackcent + glyph (🌸 ☀️ 🍂 ❄️) och
   särdagar (Lucia, midsommarafton/dag med flyttande fredagsregel,
   julafton, nyårsafton, May the 4th) plus valbart svenskt datumchip
-  ("tis 15 dec 2026") uppe till höger. Toggla per tema, per grupp eller
+  ("tis 15 dec 2026 19:54") uppe till höger. Toggla per tema, per grupp eller
   alla på `/theme`-sidan; sparas till config.json. Teman visas bara i
   riktig + privacy-läge — exempel-lägena förblir rent (inbillade
   världar).

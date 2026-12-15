@@ -36,7 +36,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from time import strftime
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from urllib.parse import parse_qs, urlparse
 
 # ------------------------------------------------ konfig (config.json)
@@ -1006,10 +1006,13 @@ main { max-width: 44rem; margin: 3rem auto; padding: 0 1rem; }
            gap: 0.8rem; flex-wrap: wrap; }
 .topbtns { display: flex; gap: 0.4rem; flex: none; margin-top: 0.15rem; }
 /* ---- teman: subtil stämning (ackcent + glyph + datum) ---- */
+.head-col { min-width: 0; }
+.head-line { display: flex; align-items: center; justify-content: space-between;
+             gap: 0.8rem; }
 .top-right { display: flex; flex-direction: column; align-items: flex-end;
              gap: 0.4rem; flex: none; }
 .theme-meta { display: flex; align-items: center; gap: 0.5rem;
-              font-size: 0.95rem; color: #9aa0b4; margin-top: 0.5rem; }
+              font-size: 0.95rem; color: #9aa0b4; flex: none; }
 .theme-glyphs { font-size: 1.15rem; line-height: 1; }
 .date-chip { background: #1c1f29; border: 1px solid #2b3040; border-radius: 999px;
              padding: 0.25rem 0.75rem; font-size: 0.95rem; white-space: nowrap; }
@@ -1560,6 +1563,12 @@ def sv_date(d):
     """Svenskt kort datum: 'tis 15 dec 2026'."""
     return f"{WEEKDAYS_SV[d.weekday()]} {d.day} {MONTHS_SV[d.month - 1]} {d.year}"
 
+
+def sv_now(dt):
+    """Svenskt kort datum + klockslag: 'tis 15 dec 2026 14:32'."""
+    return (f"{WEEKDAYS_SV[dt.weekday()]} {dt.day} "
+            f"{MONTHS_SV[dt.month - 1]} {dt.year} {dt.strftime('%H:%M')}")
+
 # Exempel 1: fiktiva titlar i stabil ordning (samma uppsättning tjänster,
 # så screenshots från olika tidpunkter hänger ihop).
 EXAMPLE1_NAMES = ["Rökbay", "Nattmur", "Solvind", "Fjällväv", "Månprotokoll",
@@ -1712,6 +1721,7 @@ def render(entries, serve_error=None, mode="real"):
     theme_btn = ""
     if mode in ("real", "privacy"):
         today = date.today()
+        now = datetime.now()
         disabled, show_date = theme_settings()
         active = active_themes(today, disabled)
         day_themes = [t for t in active if t["group"] == "day"]
@@ -1724,7 +1734,7 @@ def render(entries, serve_error=None, mode="real"):
         if glyphs:
             meta_parts.append(f'<span class="theme-glyphs">{glyphs}</span>')
         if show_date:
-            meta_parts.append(f'<span class="date-chip">{sv_date(today)}</span>')
+            meta_parts.append(f'<span class="date-chip">{sv_now(now)}</span>')
         if meta_parts:
             theme_meta_html = '<span class="theme-meta">' + "".join(meta_parts) + "</span>"
         if mode == "real":
@@ -1748,10 +1758,12 @@ def render(entries, serve_error=None, mode="real"):
 <body{body_style}>
 <main>
 <div class="top-row">
-<div>
+<div class="head-col">
+<div class="head-line">
 <h1>Tailnet{host_html}</h1>
-<p class="sub">Projekt som går att nå via Tailscale (tailnet only). Grön punkt = svarar, röd = nere. <code>=</code> öppnar start/stopp, <code>i</code> visar hur projektet serveras.</p>
 {theme_meta_html}
+</div>
+<p class="sub">Projekt som går att nå via Tailscale (tailnet only). Grön punkt = svarar, röd = nere. <code>=</code> öppnar start/stopp, <code>i</code> visar hur projektet serveras.</p>
 </div>
 <div class="top-right">
 <span class="topbtns" id="view-btns">
@@ -1976,7 +1988,7 @@ def render_theme(disabled, show_date):
 </div>
 {''.join(groups_html)}
 <div class="theme-group">Visning</div>
-<label class="theme-item"><input type="checkbox" id="show-date"{show_checked}><span>Visa datum (veckodag + datum + år, under titeln)</span></label>
+<label class="theme-item"><input type="checkbox" id="show-date"{show_checked}><span>Visa datum (veckodag + datum + år, uppe till höger)</span></label>
 <div class="theme-actions">
 <button class="btn" id="all-on">Alla på</button>
 <button class="btn" id="all-off">Alla av</button>

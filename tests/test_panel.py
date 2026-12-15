@@ -467,6 +467,12 @@ class TestThemeEngine(unittest.TestCase):
         self.assertEqual(self.mod.sv_date(date(2026, 6, 19)),
                          "fre 19 jun 2026")
 
+    def test_sv_now_format(self):
+        # Klockslag med (2026-12-15 14:32) — deterministisk form.
+        self.assertEqual(
+            self.mod.sv_now(self.mod.datetime(2026, 12, 15, 14, 32)),
+            "tis 15 dec 2026 14:32")
+
 
 class TestThemeHTTP(Base):
     """Tema-ytan: /theme-sidan, /api/theme-sparning och att exempel-lägena
