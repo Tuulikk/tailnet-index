@@ -534,14 +534,42 @@ def _add_controls(entry, conf, port):
 # ---------------------------------------------------------------- kontroll
 
 def pid_on_port(port):
-    """Pid för processen som lyssnar på porten (ss), eller None."""
+    """PID för processen som lyssnar på `port` — cross-platform."""
     try:
-        out = subprocess.run(
-            [SS_BIN, "-tlnpH", f"sport = :{port}"],
-            capture_output=True, text=True, timeout=5,
-        )
-        m = re.search(r"pid=(\d+)", out.stdout)
-        return int(m.group(1)) if m else None
+        if _OS == "win32":
+            # netstat -ano -p TCP. Kolumnlayout:
+            #   Proto  Local Address    Foreign Address   State        PID
+            #   TCP    0.0.0.0:4430     0.0.0.0:0         LISTENING    1234
+            #   TCP    [::]:4430        [::]:0            LISTENING    1234
+            out = subprocess.run(["netstat", "-ano", "-p", "TCP"],
+                                 capture_output=True, text=True, timeout=5)
+            for line in out.stdout.splitlines():
+                parts = line.split()
+                if len(parts) < 5:
+                    continue
+                proto, local, state, pid = parts[0], parts[1], parts[3], parts[4]
+                if proto != "TCP" or state != "LISTENING":
+                    continue
+                # Exakt port: local är "addr:port" (ev. "[::]:port" för IPv6).
+                # Dela på SISTA kolon → port-delen. Jämför exakt (inte
+                # substring, så :4430 inte matchar :443).
+                if local.rsplit(":", 1)[-1] == str(port):
+                    return int(pid)
+            return None
+        elif _OS == "darwin":
+            # lsof -t = endast PID, -sTCP:LISTEN = listening-state, -iTCP:<port>
+            out = subprocess.run(["lsof", "-nP", f"-iTCP:{port}",
+                                 "-sTCP:LISTEN", "-t"],
+                                 capture_output=True, text=True, timeout=5)
+            pids = out.stdout.split()
+            return int(pids[0]) if pids else None
+        else:  # linux — oförändrat
+            out = subprocess.run(
+                [SS_BIN, "-tlnpH", f"sport = :{port}"],
+                capture_output=True, text=True, timeout=5,
+            )
+            m = re.search(r"pid=(\d+)", out.stdout)
+            return int(m.group(1)) if m else None
     except Exception:
         return None
 
