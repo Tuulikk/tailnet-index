@@ -178,6 +178,11 @@ _last_alive = {}
 _recent_panel = {}
 _last_sample = {"ts": 0.0}
 
+# Central OS-detektion: 'linux' | 'darwin' (macOS) | 'win32' (Windows).
+# All plattformsgrening i filen branchar på denna — en kodbase, dispatch
+# vid körtid. Sys är redan importerat (rad 34), inget nytt beroende.
+_OS = sys.platform
+
 SYSTEMCTL = shutil.which("systemctl") or "/usr/bin/systemctl"
 SS_BIN = shutil.which("ss") or "/usr/bin/ss"
 MOTOR2 = ""  # avvecklad som konstant — binärsökvägar bor i registry.json
