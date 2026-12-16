@@ -787,5 +787,39 @@ class TestUrlVariants(Base):
         self.assertNotIn(f"https://{HOSTNAME}:{port}/", body)
         self.assertNotIn(f"http://127.0.0.1:{port}/", body)
         self.assertNotIn('class="state-links"', body)
+class TestFavicon(Base):
+    """Webbläsarikon: SVG + ICO serveras (även utan token) och länkas i
+    varje HTML-vy — render, setup, tema/inställningar och notice/login."""
+
+    def test_favicon_routes_serve_icon_assets(self):
+        mod, port = self.boot()
+        for path, ctype, magic in (
+            ("/favicon.svg", "image/svg+xml", b"<svg"),
+            ("/favicon.ico", "image/x-icon", b"\x00\x00\x01\x00"),
+        ):
+            resp = urllib.request.urlopen(
+                f"http://127.0.0.1:{port}{path}")
+            self.assertEqual(resp.status, 200)
+            self.assertEqual(resp.headers.get_content_type(), ctype)
+            data = resp.read()
+            self.assertTrue(data.startswith(magic))
+            self.assertGreater(len(data), 100)
+
+    def test_every_html_view_links_the_favicon(self):
+        mod, port = self.boot(exposure="local")
+        for path in ("/", "/setup", "/theme", "/login"):
+            code, body = self.get(port, path)
+            self.assertEqual(code, 200)
+            self.assertIn('/favicon.ico', body)
+            self.assertIn('/favicon.svg', body)
+
+    def test_favicon_served_without_token(self):
+        mod, port = self.boot(token="hemlig")
+        for path in ("/favicon.ico", "/favicon.svg"):
+            resp = urllib.request.urlopen(
+                f"http://127.0.0.1:{port}{path}")
+            self.assertEqual(resp.status, 200)
+
+
 if __name__ == "__main__":
     unittest.main()

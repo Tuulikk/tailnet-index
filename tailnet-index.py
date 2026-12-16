@@ -1182,6 +1182,10 @@ def public_entries(entries, privacy):
     return out
 
 
+FAVICON_LINK = ('<link rel="icon" href="/favicon.ico" sizes="any">'
+                '<link rel="icon" href="/favicon.svg" type="image/svg+xml">')
+
+
 PAGE_CSS = """
 * { box-sizing: border-box; }
 body { margin: 0; background: #0d0f14; color: #e9eaf0;
@@ -1963,6 +1967,7 @@ def render(entries, serve_error=None, mode="real"):
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+{FAVICON_LINK}
 <title>Tailnet{host_html}</title>
 <style>{PAGE_CSS}</style>
 </head>
@@ -2066,6 +2071,7 @@ def render_setup(checks, agent_ctx):
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+{FAVICON_LINK}
 <title>Setup &amp; diagnos — Tailnet</title>
 <style>{PAGE_CSS}</style>
 </head>
@@ -2099,6 +2105,7 @@ def render_notice(text):
     return f"""<!doctype html>
 <html lang="sv"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+{FAVICON_LINK}
 <title>Tailnet</title><style>{PAGE_CSS}</style></head>
 <body><main>
 <div class="banner">{html.escape(text)}</div>
@@ -2188,6 +2195,7 @@ def render_theme(disabled, show_date, open_new_tab=True):
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+{FAVICON_LINK}
 <title>Teman — Tailnet</title><style>{PAGE_CSS}</style>
 </head>
 <body{body_style}>
@@ -2300,6 +2308,25 @@ class Handler(BaseHTTPRequestHandler):
             body = b"ok\n"
             self.send_response(200)
             self.send_header("Content-Type", "text/plain; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        if self.path in ("/favicon.ico", "/favicon.svg"):
+            name = self.path.lstrip("/")
+            try:
+                with open(os.path.join(PANEL_DIR, name), "rb") as f:
+                    body = f.read()
+            except OSError:
+                self.send_response(404)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            ctype = ("image/svg+xml" if name.endswith(".svg")
+                     else "image/x-icon")
+            self.send_response(200)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Cache-Control", "public, max-age=604800")
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)

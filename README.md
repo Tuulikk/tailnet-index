@@ -55,6 +55,9 @@ Roten på din domän blir ett index — inte någon enskild apps sida.
   alla på `/theme`-sidan; sparas till config.json. Teman visas bara i
   riktig + privacy-läge — exempel-lägena förblir rent (inbillade
   världar).
+- **Webbläsarikon** — `favicon.svg`/`favicon.ico` (svans till vänster +
+  fyra punktnoder till höger), serveras på `/favicon.svg` och
+  `/favicon.ico` och länkas i alla HTML-vyer (även login/notice).
 - **Setup & diagnos** (`/setup`) — självdiagnos av driftkraven med
   grön/röd + fix-knappar för det som går på användarnivå. Kommandona
   bakom knapparna är synliga i knapptiteln.

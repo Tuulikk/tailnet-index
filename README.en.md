@@ -56,6 +56,9 @@ The root of your domain becomes an index — not some single app's page.
   per group, or all on the `/theme` page; saved to config.json. Themes
   show only in real + privacy mode — the example modes stay clean
   (invented worlds).
+- **Browser icon** — `favicon.svg`/`favicon.ico` (tail on the left + four
+  dot nodes on the right), served at `/favicon.svg` and `/favicon.ico`
+  and linked in every HTML view (including login/notice).
 - **Setup & diagnostics** (`/setup`) — self-diagnosis of the drift
   requirements with green/red + fix buttons for what works at user level.
   The commands behind the buttons are visible in the button title.
