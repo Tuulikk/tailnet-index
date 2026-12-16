@@ -248,7 +248,10 @@ service:
   Reached directly outward — no serve entry on the same port (would give
   EADDRINUSE in the service). Same fields + `port` (or `url_state` for a
   URL read live from a state file with `url` + `pid`); `scheme` if not
-  http; per-entry `url` always overrides the computed URL.
+  http; per-entry `url` always overrides the computed URL. A `url_state`
+  entry also has its `url` (`http://127.0.0.1:<port>`) translated to the
+  exposure backend's URL (Tailscale/Local/LAN), and its dynamic port is
+  not listed as an unknown serve entry.
 
 Short example (full: `registry.example.json`):
 
@@ -275,6 +278,12 @@ Short example (full: `registry.example.json`):
 `self_ports` — the ports the panel itself uses (the panel's `local_port`
 and the serve root 443) and are excluded from the entry list, so the
 panel does not manage itself.
+
+URL labels: an entry reachable in more than one way shows clickable
+labels at the far right of the status line (`uppe`) — `Tailscale`,
+`Local` (and `LAN` in lan mode) — each linking to its own URL. The main
+link (the service name) defaults to the Tailscale URL when that route
+exists.
 
 The start/stop controls: `unit` = `systemctl --user start/stop`;
 `start`/`stop` = argv array (executable with absolute path, no shell);

@@ -243,7 +243,10 @@ Två sorters poster, valet avgör hur panelen når tjänsten:
   Nås direkt utåt — ingen serve-post på samma port (ger EADDRINUSE i
   tjänsten). Samma fält + `port` (eller `url_state` för URL som läses
   live ur en state-fil med `url` + `pid`); `scheme` om inte http;
-  per-post `url` överrider alltid den beräknade URL:en.
+  per-post `url` överrider alltid den beräknade URL:en. En `url_state`-post
+  får även sitt `url` (`http://127.0.0.1:<port>`) översatt till
+  exponeringsbackendens URL (Tailscale/Local/LAN), och dess dynamiska port
+  räknas inte som en okänd serve-post.
 
 Kort exempel (fullständigt: `registry.example.json`):
 
@@ -270,6 +273,12 @@ Kort exempel (fullständigt: `registry.example.json`):
 `self_ports` — de portar panelen själv använder (panelens `local_port`
 och serve-roten 443) och utesluts från postlistan, så panelen inte
 hanterar sig själv.
+
+URL-etiketter: en post som går att nå på flera sätt visar klickbara
+etiketter längst till höger på statusraden (`uppe`) — `Tailscale`,
+`Local` (och `LAN` i lan-läget) — där varje etikett länkar till sin egen
+URL. Huvudlänken (tjänstens namn) defaultar till Tailscale-URL:en när
+den vägen finns.
 
 Start/stopp-kontrollerna: `unit` = `systemctl --user start/stop`;
 `start`/`stop` = argv-array (executable med absolut sökväg, ingen

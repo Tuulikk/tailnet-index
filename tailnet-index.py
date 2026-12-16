@@ -153,21 +153,85 @@ def _detect_lan_ip():
         s.close()
 
 
-def entry_url(conf, port, direct=False):
-    """Extern URL per post: explicit 'url' i registret vinner alltid,
-    sedan beräknar exponeringsbackenden (tailscale/local/lan/manual)."""
-    if conf.get("url"):
-        return conf["url"]
+def _is_loopback_host(host):
+    return host in ("127.0.0.1", "localhost", "::1")
+
+
+def entry_url_variants(conf, port, direct=False, state_url=None):
+    """URL-alternativ för en post: (huvud-URL, [(etikett, URL), ...]).
+
+    Explicit 'url' i registret vinner alltid. Annars defaultar huvud-URL:en
+    till Tailscale-rutten när den finns (tailscale-läget), sedan
+    exponeringsbackendens rutt. Etikettlistan ('Tailscale', 'Local', 'LAN',
+    ...) returneras bara när posten har mer än en nåbar väg och varje
+    etikett länkar till sin egen URL.
+    """
+    override = conf.get("url")
+    if override:
+        return override, []
     exposure = CFG["exposure"]
-    if direct and exposure == "tailscale":
-        return f"http://{tailnet_ip()}:{port}/"
+    scheme = conf.get("scheme", "http")
+    local = ts = lan = state_primary = None
+    if state_url:
+        parsed = urlparse(state_url)
+        state_primary = state_url
+        host = parsed.hostname or ""
+        path = parsed.path or "/"
+        sport = parsed.port or port
+        if _is_loopback_host(host):
+            local = state_url
+            if sport:
+                if exposure == "tailscale":
+                    ts = f"https://{current_host()}:{sport}{path}"
+                elif exposure == "lan":
+                    lan = (f"http://{CFG.get('lan_ip') or _detect_lan_ip()}"
+                           f":{sport}{path}")
+        else:
+            if sport:
+                local = f"{scheme}://127.0.0.1:{sport}{path}"
+            if exposure == "tailscale":
+                ts = state_url
+            elif exposure == "lan" and sport:
+                lan = (f"http://{CFG.get('lan_ip') or _detect_lan_ip()}"
+                       f":{sport}{path}")
+    elif port:
+        if direct:
+            local = f"{scheme}://127.0.0.1:{port}/"
+            if exposure == "tailscale":
+                ts = f"http://{tailnet_ip()}:{port}/"
+        else:
+            local = f"{scheme}://127.0.0.1:{port}/"
+            if exposure == "tailscale":
+                ts = f"https://{current_host()}:{port}/"
+        if exposure == "lan":
+            lan = f"http://{CFG.get('lan_ip') or _detect_lan_ip()}:{port}/"
+
     if exposure == "tailscale":
-        return f"https://{current_host()}:{port}/"
-    if exposure == "local":
-        return f"http://127.0.0.1:{port}/"
-    if exposure == "lan":
-        return f"http://{CFG.get('lan_ip') or _detect_lan_ip()}:{port}/"
-    return None  # manual: utan override finns ingen känd URL
+        primary = ts or state_primary
+        cands = []
+        if ts:
+            cands.append(("Tailscale", ts))
+        if local and local != ts:
+            cands.append(("Local", local))
+    elif exposure == "local":
+        primary = local or state_primary
+        cands = [("Local", primary)] if primary else []
+    elif exposure == "lan":
+        primary = lan or state_primary
+        cands = []
+        if lan:
+            cands.append(("LAN", lan))
+        if local and local != primary:
+            cands.append(("Local", local))
+    else:  # manual
+        primary = state_primary
+        cands = []
+    return primary, cands if len(cands) > 1 else []
+
+
+def entry_url(conf, port, direct=False):
+    """Extern huvud-URL per post (bevarad API-yta)."""
+    return entry_url_variants(conf, port, direct)[0]
 LOCAL_PORT = int(CFG["local_port"])
 
 # Den egna index-porten listas inte (den ÄR sidan): 4430 = lokal lyssnare,
@@ -259,9 +323,11 @@ def serve_ports():
     return [p for p in ports if p not in SELF_PORTS]
 
 
-def opencode_url(state_path=None):
-    """Service-URL från en state-fil (url + pid). Postens egen url_state
-    vinner; annars config.json:s opencode_state."""
+def opencode_state(state_path=None):
+    """Service-state från en state-fil: (url, port) eller None.
+
+    Postens egen url_state vinner; annars config.json:s opencode_state.
+    Död pid i filen ⇒ None (tjänsten är inte igång)."""
     path = _abspath(state_path) if state_path else OPENCODE_STATE
     try:
         with open(path, encoding="utf-8") as f:
@@ -269,10 +335,19 @@ def opencode_url(state_path=None):
         url = data.get("url")
         pid = data.get("pid")
         if pid and not os.path.exists(f"/proc/{pid}"):
-            return None  # processen state-filen pekar på är död
-        return url
+            return None
+        if not url:
+            return None
+        parsed = urlparse(url)
+        return url, parsed.port
     except Exception:
         return None
+
+
+def opencode_url(state_path=None):
+    """Service-URL från state-filen (bakåtkompatibel hjälpare)."""
+    state = opencode_state(state_path)
+    return state[0] if state else None
 
 
 _tsip_cache = {"ts": 0.0, "ip": None}
@@ -354,7 +429,7 @@ def probe(entry, timeout=1.5):
 def collect_entries(force=False):
     """Bygg alla poster: serve-poster ∪ registerposter ∪ direkt-bindna.
 
-    Varje post: id, port, name, desc, url, served, known, alive, note,
+    Varje post: id, port, name, desc, url, urls, served, known, alive, note,
     info (rader för (i)-overlayt), can_start, can_stop, controls.
     """
     live, serve_error = [], None
@@ -365,10 +440,20 @@ def collect_entries(force=False):
             serve_error = e
 
     entries = []
-    seen_ports = set()
+    # url_state-poster (t.ex. OpenCode) läses en gång: porten ägs av posten
+    # och ska inte också dyka upp som en okänd serve-post.
+    direct_states, state_ports = {}, set()
+    for did, conf in DIRECT.items():
+        if conf.get("url_state"):
+            state = opencode_state(conf.get("url_state"))
+            direct_states[did] = state
+            if state and state[1]:
+                state_ports.add(state[1])
+
     for port in sorted(set(live) | {int(k) for k in REGISTRY if k.isdigit()}):
+        if port in state_ports:
+            continue
         pid = str(port)
-        seen_ports.add(pid)
         conf = REGISTRY.get(pid)
         if conf is None:
             if CFG["exposure"] != "tailscale":
@@ -388,7 +473,10 @@ def collect_entries(force=False):
                 "note": conf.get("note"),
             }
             _add_controls(entry, conf, port)
-        entry["url"] = entry_url(conf or {}, port)
+        entry["loopback"] = True
+        primary, variants = entry_url_variants(conf or {}, port)
+        entry["url"] = primary
+        entry["urls"] = variants
         entry["probe_target"] = ("127.0.0.1", port, "/")
         entries.append(entry)
 
@@ -401,17 +489,35 @@ def collect_entries(force=False):
             "note": conf.get("note"),
         }
         if conf.get("url_state"):
-            # URL live från state-fil (OpenCode); explicit override vinner
-            entry["port"] = None
-            entry["url"] = conf.get("url") or opencode_url(conf.get("url_state"))
+            # URL live från state-fil (OpenCode); porten bygger både
+            # Tailscale- och Local-URL:en. Explicit url vinner alltid.
+            state = direct_states.get(did)
+            url, port = state if state else (None, None)
+            served = bool(port and port in live)
+            entry["port"] = port
+            entry["served"] = served
+            primary, variants = (entry_url_variants(conf, port, state_url=url)
+                                 if url else (None, []))
+            entry["url"] = primary
+            entry["urls"] = variants
             entry["info_url_source"] = conf["url_state"]
-            _add_controls(entry, conf, None)
+            if url:
+                parsed = urlparse(url)
+                scheme = parsed.scheme or "http"
+                host = parsed.hostname or "127.0.0.1"
+                entry["loopback"] = _is_loopback_host(host)
+                entry["probe_target"] = (
+                    host, parsed.port or (443 if scheme == "https" else 80),
+                    parsed.path or "/", scheme)
+            _add_controls(entry, conf, port)
         else:
             # Fast port; URL per exponeringsbackend, prob mot loopback
             port = conf["port"]
             entry["port"] = port
             scheme = conf.get("scheme", "http")
-            entry["url"] = entry_url(conf, port, direct=True)
+            primary, variants = entry_url_variants(conf, port, direct=True)
+            entry["url"] = primary
+            entry["urls"] = variants
             entry["probe_target"] = ("127.0.0.1", port, "/", scheme)
             _add_controls(entry, conf, port)
         entries.append(entry)
@@ -424,7 +530,7 @@ def collect_entries(force=False):
         entry["probe_detail"] = detail
 
     # Händelsespår: övergångar panelen inte orsakade loggas som "mätt"
-    # (panel-åtgärder loggas redan i /api/action — dedupfönstret 90 s).
+    # (panelåtgärder loggas redan i /api/action — dedupfönstret 90 s).
     now = time.time()
     known_ids = {ev.get("id") for ev in _read_events()}
     for entry in entries:
@@ -508,6 +614,10 @@ def _add_controls(entry, conf, port):
         elif exposure == "manual":
             info.append(("Mekanism",
                          "manuell — URL:en kommer från registret"))
+        elif entry.get("loopback"):
+            info.append(("Mekanism",
+                         f"loopback — ingen tailscale serve-post på :{port} "
+                         "(når bara lokalt)"))
         else:
             info.append(("Mekanism",
                          "direkt-bindning — lyssnar själv på tailnet-IP "
@@ -1037,8 +1147,9 @@ def public_entries(entries, privacy):
     out = []
     for e in entries:
         e = dict(e)
-        url_finns = bool(e.get("url"))
+        url_finns = bool(e.get("url") or e.get("urls"))
         e["url"] = None
+        e["urls"] = []
         e["port"] = None
         e["probe_detail"] = ""
         e["uptime"] = None
@@ -1057,9 +1168,12 @@ def public_entries(entries, privacy):
             info.append(("URL", "dold länk — nås via tailnet"))
         for k, _v in e.get("info", []):
             if k == "Mekanism":
-                v = ("serveras via tailscale serve-proxy (adress dold)"
-                     if e.get("served") else
-                     "nås direkt på tailnet (adress dold)")
+                if e.get("served"):
+                    v = "serveras via tailscale serve-proxy (adress dold)"
+                elif e.get("loopback"):
+                    v = "loopback — ingen serve-post (adress dold)"
+                else:
+                    v = "nås direkt på tailnet (adress dold)"
             else:
                 v = _INFO_REPLACEMENTS.get(k, "dold detalj")
             info.append((k, v))
@@ -1118,7 +1232,16 @@ a { color: #5b9dd9; font-weight: 600; font-size: 1.05rem;
 a:hover { color: #79b3e8; }
 .port { color: #737a90; font-size: 0.8rem; }
 .body p { margin: 0.2rem 0 0; color: #b4b8c8; font-size: 0.88rem; }
-.state { font-size: 0.75rem; margin-top: 0.25rem !important; color: #737a90; }
+.state { display: flex; align-items: baseline; justify-content: space-between;
+         gap: 0.5rem; font-size: 0.75rem; margin-top: 0.25rem !important;
+         color: #737a90; }
+.state-links { display: flex; gap: 0.35rem; flex-wrap: wrap;
+               justify-content: flex-end; margin-left: auto; flex: none; }
+.state-links a { font-size: 0.72rem; font-weight: 500;
+                 color: #5b9dd9; text-decoration: none;
+                 border: 1px solid #3a4056; border-radius: 999px;
+                 padding: 0 0.42rem; line-height: 1.35; }
+.state-links a:hover { background: #242836; color: #79b3e8; }
 .buttons { flex: none; display: flex; gap: 0.35rem; margin-top: 0.25rem; }
 .btn { width: 26px; height: 26px; border-radius: 6px; border: 1px solid #3a4056;
        background: #242836; color: #c6cad8; font-size: 0.85rem; cursor: pointer;
@@ -1269,7 +1392,7 @@ document.getElementById('copy-all').addEventListener('click', function () {
 function setDot(id, alive, state) {
   const dot = document.querySelector(`li[data-id="${id}"] .dot`);
   if (dot) dot.className = 'dot ' + (alive ? 'up' : 'down');
-  const st = document.querySelector(`li[data-id="${id}"] .state`);
+  const st = document.querySelector(`li[data-id="${id}"] .state-text`);
   if (st) st.textContent = state || (alive ? 'uppe' : 'nere');
 }
 
@@ -1728,6 +1851,13 @@ def render(entries, serve_error=None, mode="real"):
             cls = "unknown" if not e["known"] else ""
             dot = "up" if e["alive"] else ("unknown" if not e["known"] else "down")
             state = state_line(e)
+            alt_links = ""
+            alt_urls = e.get("urls") or []
+            if alt_urls:
+                alt_links = '<span class="state-links">' + "".join(
+                    f'<a href="{html.escape(u)}" title="{html.escape(lbl)}">'
+                    f"{html.escape(lbl)}</a>" for lbl, u in alt_urls
+                ) + "</span>"
             port_html = f'<span class="port">:{e["port"]}</span>' if e["port"] else ""
             url = e.get("url")
             name_html = (
@@ -1753,7 +1883,8 @@ def render(entries, serve_error=None, mode="real"):
                 f'{name_html}'
                 f"{port_html}</span>"
                 f"{desc_html}"
-                f'<p class="state">{state}</p></span>'
+                f'<p class="state"><span class="state-text">{state}</span>'
+                f'{alt_links}</p></span>'
                 f"{buttons}</li>"
             )
         if not entries:

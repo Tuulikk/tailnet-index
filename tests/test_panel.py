@@ -675,5 +675,81 @@ class TestPermanentDriftScripts(unittest.TestCase):
             self.assertEqual(r.returncode, 0, r.stderr)
 
 
+class TestUrlVariants(Base):
+    """OpenCode/url_state: Tailscale-URL som huvudlänk + Local-etikett,
+    och etiketter på statusraden ("uppe") för poster med flera vägar."""
+
+    def _state_server(self):
+        class _Ok(BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_response(200)
+                self.end_headers()
+
+            def log_message(self, *a):
+                pass
+        srv = QuietServer(("127.0.0.1", 0), _Ok)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.shutdown)
+        self.addCleanup(srv.server_close)
+        return srv.server_address[1]
+
+    def test_url_state_uses_tailscale_url_and_local_label(self):
+        mod, port = self.boot()
+        state_port = self._state_server()
+        state_path = os.path.join(self.tmp, "service.json")
+        with open(state_path, "w", encoding="utf-8") as f:
+            json.dump({"url": f"http://127.0.0.1:{state_port}",
+                       "pid": os.getpid()}, f)
+        reg = {
+            "registry": {},
+            "direct": {"opencode": {
+                "name": "OpenCode", "kind": "Agent-miljö",
+                "desc": "Agent-harness", "url_state": state_path}},
+            "self_ports": [443, 4430],
+        }
+        with open(os.path.join(self.tmp, "registry.json"), "w",
+                  encoding="utf-8") as f:
+            json.dump(reg, f, ensure_ascii=False)
+        mod.reload_registry()
+        mod.serve_ports = lambda: [state_port]
+        entries, _ = mod.collect_entries()
+        # opencode äger sin dynamiska port — ingen dubbel "Okänd tjänst"
+        self.assertEqual([e["id"] for e in entries], ["opencode"])
+        entry = entries[0]
+        ts_url = f"https://{HOSTNAME}:{state_port}/"
+        local_url = f"http://127.0.0.1:{state_port}"
+        self.assertEqual(entry["url"], ts_url)          # huvud-URL = Tailscale
+        self.assertEqual(entry["urls"], [("Tailscale", ts_url),
+                                         ("Local", local_url)])
+        self.assertTrue(entry["served"])
+        self.assertIn(("Mekanism",
+                       f"tailscale serve → 127.0.0.1:{state_port}"),
+                      entry["info"])
+        self.assertTrue(entry["alive"])
+        _, body = self.get(port, "/")
+        self.assertIn(f'<a href="{ts_url}">OpenCode</a>', body)
+        self.assertIn(f'<a href="{ts_url}" title="Tailscale">Tailscale</a>',
+                      body)
+        self.assertIn(f'<a href="{local_url}" title="Local">Local</a>',
+                      body)
+        self.assertIn('<p class="state"><span class="state-text">uppe', body)
+
+    def test_loopback_entry_shows_labels_on_state_row(self):
+        mod, port = self.boot()
+        _, body = self.get(port, "/")
+        ts_url = f"https://{HOSTNAME}:{port}/"
+        local_url = f"http://127.0.0.1:{port}/"
+        self.assertIn(f'<a href="{ts_url}">{REAL_NAME}</a>', body)
+        self.assertIn(f'<a href="{ts_url}" title="Tailscale">Tailscale</a>',
+                      body)
+        self.assertIn(f'<a href="{local_url}" title="Local">Local</a>',
+                      body)
+
+    def test_privacy_strips_url_labels_and_urls(self):
+        mod, port = self.boot()
+        _, body = self.get(port, "/", cookie="mode=privacy")
+        self.assertNotIn(f"https://{HOSTNAME}:{port}/", body)
+        self.assertNotIn(f"http://127.0.0.1:{port}/", body)
+        self.assertNotIn('class="state-links"', body)
 if __name__ == "__main__":
     unittest.main()
