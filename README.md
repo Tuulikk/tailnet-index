@@ -225,6 +225,7 @@ Alla nycklar är valfria (defaults tillämpas).
 | `token` | `""` | valfri token — se säkerhetsmodell |
 | `registry_file` | `registry.json` | sökväg till registret; relativ = bredvid panelen |
 | `themes` | `{"disabled": [], "show_date": true}` | tema-inställningar — skrivs via `/theme`-sidan, inte för hand |
+| `open_new_tab` | `true` | öppna tjänstelänkar i ny flik — ställs in (och skrivs) via `/theme`-sidan |
 
 Avancerat: `TAILNET_INDEX_CONFIG` och `TAILNET_INDEX_REGISTRY`
 överrider sökvägarna (används av testerna).

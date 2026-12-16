@@ -229,6 +229,7 @@ All keys are optional (defaults apply).
 | `token` | `""` | optional token — see security model |
 | `registry_file` | `registry.json` | path to the registry; relative = next to the panel |
 | `themes` | `{"disabled": [], "show_date": true}` | theme settings — written via the `/theme` page, not by hand |
+| `open_new_tab` | `true` | open service links in a new tab — set (and written) via the `/theme` page |
 
 Advanced: `TAILNET_INDEX_CONFIG` and `TAILNET_INDEX_REGISTRY` override the
 paths (used by the tests).

@@ -727,23 +727,59 @@ class TestUrlVariants(Base):
                       entry["info"])
         self.assertTrue(entry["alive"])
         _, body = self.get(port, "/")
-        self.assertIn(f'<a href="{ts_url}">OpenCode</a>', body)
-        self.assertIn(f'<a href="{ts_url}" title="Tailscale">Tailscale</a>',
-                      body)
-        self.assertIn(f'<a href="{local_url}" title="Local">Local</a>',
-                      body)
+        tgt = ' target="_blank" rel="noopener noreferrer"'
+        self.assertIn(f'<a href="{ts_url}"{tgt}>OpenCode</a>', body)
+        self.assertIn(f'<a href="{ts_url}"{tgt} title="Tailscale">'
+                      f'Tailscale</a>', body)
+        self.assertIn(f'<a href="{local_url}"{tgt} title="Local">'
+                      f'Local</a>', body)
         self.assertIn('<p class="state"><span class="state-text">uppe', body)
+
+    def test_new_tab_default_and_setting_in_web_view(self):
+        mod, port = self.boot()
+        ts_url = f"https://{HOSTNAME}:{port}/"
+        _, body = self.get(port, "/")
+        self.assertIn('target="_blank" rel="noopener noreferrer"', body)
+        _, theme = self.get(port, "/theme")
+        self.assertIn('id="open-new-tab" checked', theme)
+        # Stäng av via webbvyns inställningar (POST /api/theme).
+        code, data = post(
+            f"http://127.0.0.1:{port}/api/theme",
+            origin=f"http://127.0.0.1:{port}",
+            payload={"disabled": [], "show_date": True,
+                     "open_new_tab": False})
+        self.assertEqual(code, 200)
+        self.assertTrue(data["ok"])
+        with open(os.path.join(self.tmp, "config.json"),
+                  encoding="utf-8") as f:
+            cfg = json.load(f)
+        self.assertIs(cfg["open_new_tab"], False)
+        _, body = self.get(port, "/")
+        self.assertNotIn('target="_blank"', body.split("<script>")[0])
+        self.assertIn("const OPEN_NEW_TAB = false;", body)
+        self.assertIn(f'<a href="{ts_url}">{REAL_NAME}</a>', body)
+        _, theme = self.get(port, "/theme")
+        self.assertNotIn('id="open-new-tab" checked', theme)
+        # Ogiltig typ avvisas (config orörd).
+        code, data = post(
+            f"http://127.0.0.1:{port}/api/theme",
+            origin=f"http://127.0.0.1:{port}",
+            payload={"disabled": [], "show_date": True,
+                     "open_new_tab": "ja"})
+        self.assertEqual(code, 400)
+        self.assertFalse(data["ok"])
 
     def test_loopback_entry_shows_labels_on_state_row(self):
         mod, port = self.boot()
         _, body = self.get(port, "/")
         ts_url = f"https://{HOSTNAME}:{port}/"
         local_url = f"http://127.0.0.1:{port}/"
-        self.assertIn(f'<a href="{ts_url}">{REAL_NAME}</a>', body)
-        self.assertIn(f'<a href="{ts_url}" title="Tailscale">Tailscale</a>',
-                      body)
-        self.assertIn(f'<a href="{local_url}" title="Local">Local</a>',
-                      body)
+        tgt = ' target="_blank" rel="noopener noreferrer"'
+        self.assertIn(f'<a href="{ts_url}"{tgt}>{REAL_NAME}</a>', body)
+        self.assertIn(f'<a href="{ts_url}"{tgt} title="Tailscale">'
+                      f'Tailscale</a>', body)
+        self.assertIn(f'<a href="{local_url}"{tgt} title="Local">'
+                      f'Local</a>', body)
 
     def test_privacy_strips_url_labels_and_urls(self):
         mod, port = self.boot()

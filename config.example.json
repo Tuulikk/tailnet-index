@@ -1,5 +1,5 @@
 {
-  "_kommentar": "Kopiera till config.json. Alla nycklar är valfria (defaults se README). exposure: tailscale|local|lan|manual — hur externa URL:er beräknas. hostname: tomt = härleds ur serve-status i tailscale-läget. local_port: panelens egen port — systemd-uniten ska inte skicka ett portargument (config.json gäller). token: om satt krävs för allt utom /healthz.",
+  "_kommentar": "Kopiera till config.json. Alla nycklar är valfria (defaults se README). exposure: tailscale|local|lan|manual — hur externa URL:er beräknas. hostname: tomt = härleds ur serve-status i tailscale-läget. local_port: panelens egen port — systemd-uniten ska inte skicka ett portargument (config.json gäller). token: om satt krävs för allt utom /healthz. open_new_tab: öppna tjänstelänkar i ny flik (default true; ändras i /theme-vyn).",
   "exposure": "tailscale",
   "hostname": "",
   "local_port": 4430,
@@ -7,5 +7,6 @@
   "opencode_state": "~/.local/state/opencode/service.json",
   "lan_ip": "",
   "token": "",
-  "registry_file": "registry.json"
+  "registry_file": "registry.json",
+  "open_new_tab": true
 }

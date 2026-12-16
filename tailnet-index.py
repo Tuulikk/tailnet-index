@@ -1317,6 +1317,7 @@ body.editing li.dragging { opacity: .45; border-style: dashed; }
 PAGE_JS = """
 const ENTRIES = __ENTRIES__;
 const CURRENT_MODE = __MODE__;
+const OPEN_NEW_TAB = __NEW_TAB__;
 const overlay = document.getElementById('overlay');
 const panel = document.getElementById('panel');
 let currentId = null;
@@ -1463,7 +1464,7 @@ function infoPanel(id) {
   currentId = id;
   const rows = (e.info || []).map(([k, v]) =>
     `<tr><td class="k">${esc(k)}</td><td class="v"><code>${esc(v)}</code></td></tr>`).join('');
-  const urlRow = e.url ? `<tr><td class="k">URL</td><td class="v"><a href="${esc(e.url)}">${esc(e.url)}</a></td></tr>` : '';
+  const urlRow = e.url ? `<tr><td class="k">URL</td><td class="v"><a href="${esc(e.url)}"${OPEN_NEW_TAB ? ' target="_blank" rel="noopener noreferrer"' : ''}>${esc(e.url)}</a></td></tr>` : '';
   openPanel(`
     <button class="close abtn" data-close>Stäng</button>
     <h2>${esc(e.name)} <span class="port">— servering</span></h2>
@@ -1746,6 +1747,11 @@ def theme_settings():
     return disabled, show_date
 
 
+def new_tab_setting():
+    """Inställning: öppna tjänstelänkar i ny flik (default True)."""
+    return bool(CFG.get("open_new_tab", True))
+
+
 def active_themes(d, disabled):
     """Teman aktiva datum d som inte är inaktiverade."""
     return [t for t in THEMES if t["id"] not in disabled and theme_active(t, d)]
@@ -1841,6 +1847,8 @@ def state_line(entry):
 
 def render(entries, serve_error=None, mode="real"):
     rows = []
+    new_tab = new_tab_setting()
+    link_target = ' target="_blank" rel="noopener noreferrer"' if new_tab else ""
     if serve_error:
         rows.append(
             f'<p class="error">tailscale CLI svarade inte: {html.escape(str(serve_error))}'
@@ -1855,13 +1863,15 @@ def render(entries, serve_error=None, mode="real"):
             alt_urls = e.get("urls") or []
             if alt_urls:
                 alt_links = '<span class="state-links">' + "".join(
-                    f'<a href="{html.escape(u)}" title="{html.escape(lbl)}">'
+                    f'<a href="{html.escape(u)}"{link_target}'
+                    f' title="{html.escape(lbl)}">'
                     f"{html.escape(lbl)}</a>" for lbl, u in alt_urls
                 ) + "</span>"
             port_html = f'<span class="port">:{e["port"]}</span>' if e["port"] else ""
             url = e.get("url")
             name_html = (
-                f'<a href="{html.escape(url)}">{html.escape(e["name"])}</a>'
+                f'<a href="{html.escape(url)}"{link_target}>'
+                f'{html.escape(e["name"])}</a>'
                 if url else
                 f'<span class="name">{html.escape(e["name"])}</span>'
             )
@@ -1946,7 +1956,8 @@ def render(entries, serve_error=None, mode="real"):
     )
     js = (PAGE_JS
           .replace("__ENTRIES__", entries_json)
-          .replace("__MODE__", json.dumps(mode)))
+          .replace("__MODE__", json.dumps(mode))
+          .replace("__NEW_TAB__", json.dumps(new_tab)))
     return f"""<!doctype html>
 <html lang="sv" data-theme="tailnet-dark">
 <head>
@@ -2123,12 +2134,14 @@ document.getElementById('save').addEventListener('click', async () => {
   const disabled = [...document.querySelectorAll('[data-theme-id]')]
     .filter(b => !b.checked).map(b => b.dataset.themeId);
   const showDate = document.getElementById('show-date').checked;
+  const openNewTab = document.getElementById('open-new-tab').checked;
   statusEl.textContent = 'Sparar…';
   try {
     const r = await fetch('/api/theme', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ disabled, show_date: showDate }),
+      body: JSON.stringify({ disabled, show_date: showDate,
+                             open_new_tab: openNewTab }),
     });
     const d = await r.json();
     statusEl.textContent = d.detail || (d.ok ? 'Sparat.' : 'Misslyckades.');
@@ -2141,9 +2154,10 @@ syncGroups();
 """
 
 
-def render_theme(disabled, show_date):
-    """Tema-sida: toggla teman per tema/grupp/alla + datumvisning.
-    Sparas via /api/theme (skyddad som /api/order)."""
+def render_theme(disabled, show_date, open_new_tab=True):
+    """Tema-/inställningssida: toggla teman per tema/grupp/alla +
+    datumvisning + länkar i ny flik. Sparas via /api/theme (skyddad
+    som /api/order)."""
     disabled = set(disabled)
     today = date.today()
     season = next((t for t in THEMES if t["group"] == "season"
@@ -2168,6 +2182,7 @@ def render_theme(disabled, show_date):
             f' (toggle alla)</label></div>'
             f'<div class="theme-list">{"".join(items)}</div>')
     show_checked = " checked" if show_date else ""
+    new_tab_checked = " checked" if open_new_tab else ""
     return f"""<!doctype html>
 <html lang="sv">
 <head>
@@ -2187,6 +2202,7 @@ def render_theme(disabled, show_date):
 {''.join(groups_html)}
 <div class="theme-group">Visning</div>
 <label class="theme-item"><input type="checkbox" id="show-date"{show_checked}><span>Visa datum (veckodag + datum + år, uppe till höger)</span></label>
+<label class="theme-item"><input type="checkbox" id="open-new-tab"{new_tab_checked}><span>Öppna tjänstelänkar i ny flik (annars i samma flik)</span></label>
 <div class="theme-actions">
 <button class="btn" id="all-on">Alla på</button>
 <button class="btn" id="all-off">Alla av</button>
@@ -2416,7 +2432,8 @@ class Handler(BaseHTTPRequestHandler):
                     "Tema-sidan finns bara i riktig visning.").encode("utf-8")
             else:
                 disabled, show_date = theme_settings()
-                body = render_theme(disabled, show_date).encode("utf-8")
+                body = render_theme(disabled, show_date,
+                                    new_tab_setting()).encode("utf-8")
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.send_header("Cache-Control", "no-cache")
@@ -2643,9 +2660,10 @@ class Handler(BaseHTTPRequestHandler):
         self._json({"ok": True, "detail": "Ordning sparad."})
 
     def _handle_theme(self):
-        """Spara tema-inställningar (inaktiva teman + datumvisning) i
-        config.json. Skyddad som /api/order: token + same-origin + riktig
-        visning. Korrupt config.json lämnas orört (skrivs aldrig över med stub)."""
+        """Spara tema-/visningsinställningar (inaktiva teman, datumvisning,
+        länkar i ny flik) i config.json. Skyddad som /api/order: token +
+        same-origin + riktig visning. Korrupt config.json lämnas orört
+        (skrivs aldrig över med stub)."""
         if TOKEN and not self._authorized():
             self._json({"ok": False, "detail": "token krävs"}, code=401)
             return
@@ -2673,12 +2691,17 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError("disabled måste vara en lista av id:n")
             if not isinstance(show_date, bool):
                 raise ValueError("show_date måste vara bool")
+            if ("open_new_tab" in req
+                    and not isinstance(req["open_new_tab"], bool)):
+                raise ValueError("open_new_tab måste vara bool")
         except Exception as e:
             self._json({"ok": False, "detail": f"felaktig begäran: {e}"},
                        code=400)
             return
         known = {t["id"] for t in THEMES}
         disabled = [i for i in disabled if i in known]  # filter okända id:n
+        open_new_tab = bool(req.get("open_new_tab",
+                                    CFG.get("open_new_tab", True)))
         try:
             with open(CONFIG_FILE, encoding="utf-8") as f:
                 data = json.load(f)
@@ -2692,6 +2715,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         try:
             data["themes"] = {"disabled": disabled, "show_date": show_date}
+            data["open_new_tab"] = open_new_tab
             tmp = CONFIG_FILE + ".tmp"
             with open(tmp, "w", encoding="utf-8") as f:
                 json.dump(data, f, ensure_ascii=False, indent=2)
@@ -2702,7 +2726,8 @@ class Handler(BaseHTTPRequestHandler):
                        code=500)
             return
         CFG["themes"] = {"disabled": disabled, "show_date": show_date}
-        self._json({"ok": True, "detail": "Teman sparade."})
+        CFG["open_new_tab"] = open_new_tab
+        self._json({"ok": True, "detail": "Inställningar sparade."})
 
     def log_message(self, fmt, *args):
         sys.stderr.write("[tailnet-index] %s\n" % (fmt % args))
