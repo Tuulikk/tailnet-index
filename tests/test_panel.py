@@ -821,5 +821,33 @@ class TestFavicon(Base):
             self.assertEqual(resp.status, 200)
 
 
+class TestMobileLayout(unittest.TestCase):
+    """Mobil (max 40rem): header staplas och knappar/etiketter wrappar —
+    inga element får förlänga sidbredden; desktop/surfplatta oförändrat."""
+
+    @classmethod
+    def setUpClass(cls):
+        tmp = tempfile.mkdtemp(prefix="mobilecss-")
+        cfg = os.path.join(tmp, "config.json")
+        with open(cfg, "w", encoding="utf-8") as f:
+            json.dump({"exposure": "local"}, f)
+        os.environ["TAILNET_INDEX_CONFIG"] = cfg
+        spec = importlib.util.spec_from_file_location("mobilecss", PANEL)
+        cls.mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cls.mod)
+        cls.addClassCleanup(shutil.rmtree, tmp, True)
+
+    def test_mobile_media_query_wraps_layout(self):
+        css = self.mod.PAGE_CSS
+        idx = css.index("@media (max-width: 40rem)")
+        mobile = css[idx:].split("/* overlays */")[0]
+        self.assertIn(".top-row { flex-wrap: wrap; }", mobile)
+        self.assertIn(".topbtns { flex: 1 1 100%; flex-wrap: wrap; width: 100%; }",
+                      mobile)
+        self.assertIn(".state { flex-wrap: wrap; row-gap: 0.25rem; }", mobile)
+        self.assertIn("overflow-wrap: anywhere;", mobile)
+        self.assertLess(idx, css.index("@media (min-width: 56rem)"))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -1254,6 +1254,21 @@ a:hover { color: #79b3e8; }
 .error { color: #e05a5a; }
 footer { margin-top: 2rem; color: #737a90; font-size: 0.75rem; }
 .name { color: #5b9dd9; font-weight: 600; font-size: 1.05rem; }
+/* Mobil: stapla header, låt knappraden och etiketterna wrappa — inget får
+   förlänga sidbredden. Desktop/surfplatta (över 40rem) är oförändrade. */
+@media (max-width: 40rem) {
+  main { margin: 1.2rem auto; padding: 0 0.75rem; }
+  .top-row { flex-wrap: wrap; }
+  .top-row > div:first-child { flex: 1 1 100%; min-width: 0; }
+  .top-right { width: 100%; align-items: stretch; }
+  .topbtns { flex: 1 1 100%; flex-wrap: wrap; width: 100%; }
+  .topbtns .btn.top { height: 28px; padding: 0 0.6rem; font-size: 0.78rem; }
+  .theme-meta { flex-wrap: wrap; }
+  h1, .sub, .body, .state-text { overflow-wrap: anywhere; }
+  .name-row { flex-wrap: wrap; }
+  .state { flex-wrap: wrap; row-gap: 0.25rem; }
+  .state-links { flex-wrap: wrap; }
+}
 @media (min-width: 56rem) {
   main { max-width: 74rem; }
   ul { grid-template-columns: repeat(2, minmax(0, 1fr)); }
