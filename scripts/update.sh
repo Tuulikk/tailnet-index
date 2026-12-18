@@ -158,7 +158,9 @@ text = body.decode("utf-8", "replace")
 checks.append(("/settings (hubb)", (
     status == 200 and "<h1>Inställningar</h1>" in text
     and 'href="/theme"' in text and 'href="/settings/display"' in text
-    and 'href="/settings/server"' in text and "config.json" in text)))
+    and 'href="/settings/server"' in text
+    and 'href="/settings/security"' in text
+    and 'href="/settings/advanced"' in text and "config.json" in text)))
 status, _ct, body = get("/settings/display")
 text = body.decode("utf-8", "replace")
 checks.append(("/settings/display (Visning & länkar)", (
@@ -169,7 +171,18 @@ text = body.decode("utf-8", "replace")
 checks.append(("/settings/server (Server & exponering)", (
     status == 200 and "Server &amp; exponering" in text
     and 'id="exposure"' in text and 'id="hostname"' in text
-    and 'id="lan-ip"' in text)))
+    and 'id="lan-ip"' in text and 'id="local-port"' in text)))
+status, _ct, body = get("/settings/security")
+text = body.decode("utf-8", "replace")
+checks.append(("/settings/security (Säkerhet)", (
+    status == 200 and "<h1>Säkerhet</h1>" in text
+    and 'id="token"' in text and 'id="clear-token"' in text)))
+status, _ct, body = get("/settings/advanced")
+text = body.decode("utf-8", "replace")
+checks.append(("/settings/advanced (Filer & avancerat)", (
+    status == 200 and "Filer &amp; avancerat" in text
+    and 'id="registry-file"' in text and 'id="state-dir"' in text
+    and 'id="opencode-state"' in text)))
 status, _ct, body = get("/theme")
 text = body.decode("utf-8", "replace")
 checks.append(("/theme (Teman)", (

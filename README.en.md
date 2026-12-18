@@ -50,11 +50,13 @@ The root of your domain becomes an index — not some single app's page.
   applies to the page, embedded JSON and API — the copy buttons can never
   copy anything that is not rendered.
 - **Settings** (`/settings`) — hub gathering the subpages:
-  **Teman** (`/theme`), **Visning & länkar** (`/settings/display`) and
-  **Server & exponering** (`/settings/server`), plus help (`/setup`) and
-  an "Övrig config (redigeras i config.json)" box for what cannot yet be
-  changed in the web UI. The button is labelled **⚙ Inställningar** (visible
-  in privacy too; changes require real view).
+  **Teman** (`/theme`), **Visning & länkar** (`/settings/display`),
+  **Server & exponering** (`/settings/server`; also `local_port`),
+  **Säkerhet** (`/settings/security`; token) and **Filer & avancerat**
+  (`/settings/advanced`; `registry_file`, `state_dir`, `opencode_state`),
+  plus help (`/setup`) and an "Övrig config (redigeras i config.json)" box
+  for any unknown keys in `config.json`. The button is labelled
+  **⚙ Inställningar** (visible in privacy too; changes require real view).
 - **Themes** (`/theme`) — subtle mood: season accent + glyph
   (🌸 ☀️ 🍂 ❄️) and special days (Lucia, Midsummer's Eve/Day with the
   moving Friday rule, Christmas Eve, New Year's Eve, May the 4th). Toggle

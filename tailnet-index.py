@@ -1216,7 +1216,8 @@ main { max-width: 44rem; margin: 3rem auto; padding: 0 1rem; }
 .settings-row { display: flex; flex-direction: column; gap: 0.25rem;
                 margin: 0.6rem 0; }
 .settings-row label { font-size: 0.85rem; color: #b4b8c8; }
-.settings-row input[type="text"], .settings-row select {
+.settings-row input[type="text"], .settings-row input[type="password"],
+.settings-row input[type="number"], .settings-row select {
   background: #141822; border: 1px solid #3a4056; border-radius: 8px;
   color: #e9eaf0; padding: 0.45rem 0.6rem; font-size: 0.9rem;
   width: 100%; max-width: 26rem; box-sizing: border-box; }
@@ -2290,12 +2291,14 @@ document.getElementById('save-settings').addEventListener('click', async () => {
   const exposure = document.getElementById('exposure').value;
   const hostname = document.getElementById('hostname').value.trim();
   const lanIp = document.getElementById('lan-ip').value.trim();
+  const localPort = Number(document.getElementById('local-port').value);
   statusEl.textContent = 'Sparar…';
   try {
     const r = await fetch('/api/settings', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ exposure, hostname, lan_ip: lanIp }),
+      body: JSON.stringify({ exposure, hostname, lan_ip: lanIp,
+                             local_port: localPort }),
     });
     const d = await r.json();
     statusEl.textContent = d.detail || (d.ok ? 'Sparat.' : 'Misslyckades.');
@@ -2306,13 +2309,17 @@ document.getElementById('save-settings').addEventListener('click', async () => {
 """
 def render_settings():
     """Inställningar — hubb som samlar undersidorna (Teman, Visning &
-    länkar, Server & exponering) + hjälp och övrig config att redigera i
-    config.json. Inga formulärfält här."""
-    token_state = "satt (dold)" if TOKEN else "ej satt"
-    local_port = CFG.get("local_port", 4430)
-    state_dir = CFG.get("state_dir", "")
-    opencode_state = CFG.get("opencode_state", "")
-    registry_file = CFG.get("registry_file", "registry.json")
+    länkar, Server & exponering, Säkerhet, Filer & avancerat) + hjälp och
+    övrig config att redigera i config.json. Inga formulärfält här."""
+    known_keys = {
+        "exposure", "hostname", "local_port", "state_dir", "opencode_state",
+        "lan_ip", "token", "registry_file", "themes", "open_new_tab",
+    }
+    extra_keys = sorted(k for k in CFG if k not in known_keys)
+    unknown_html = (
+        " Övriga nycklar i filen (redigeras för hand): "
+        f"<code>{html.escape(', '.join(extra_keys))}</code>."
+        if extra_keys else " Inga okända nycklar i filen just nu.")
     return f"""<!doctype html>
 <html lang="sv">
 <head>
@@ -2340,7 +2347,15 @@ def render_settings():
 </div>
 <div class="theme-group">Server &amp; exponering</div>
 <div class="settings-grid">
-<a class="settings-card" href="/settings/server"><span><span class="settings-card-title">🌐 Server &amp; exponering</span><span class="settings-card-desc">Exponering (tailscale/local/lan/manual) · hostname · LAN-IP</span></span><span class="settings-card-arrow">→</span></a>
+<a class="settings-card" href="/settings/server"><span><span class="settings-card-title">🌐 Server &amp; exponering</span><span class="settings-card-desc">Exponering (tailscale/local/lan/manual) · hostname · LAN-IP · local_port</span></span><span class="settings-card-arrow">→</span></a>
+</div>
+<div class="theme-group">Säkerhet</div>
+<div class="settings-grid">
+<a class="settings-card" href="/settings/security"><span><span class="settings-card-title">🔒 Säkerhet</span><span class="settings-card-desc">Åtkomsttoken — sätt eller rensa lösenordsskydd</span></span><span class="settings-card-arrow">→</span></a>
+</div>
+<div class="theme-group">Filer &amp; avancerat</div>
+<div class="settings-grid">
+<a class="settings-card" href="/settings/advanced"><span><span class="settings-card-title">🗂 Filer &amp; avancerat</span><span class="settings-card-desc">registry_file · state_dir · opencode_state</span></span><span class="settings-card-arrow">→</span></a>
 </div>
 <div class="theme-group">Hjälp</div>
 <div class="settings-grid">
@@ -2348,16 +2363,58 @@ def render_settings():
 </div>
 <div class="theme-group">Övrig config (redigeras i config.json)</div>
 <div class="settings-info">
-local_port=<code>{html.escape(str(local_port))}</code> ·
-registry_file=<code>{html.escape(str(registry_file))}</code> ·
-state_dir=<code>{html.escape(str(state_dir))}</code> ·
-opencode_state=<code>{html.escape(str(opencode_state))}</code> ·
-token=<code>{html.escape(token_state)}</code>
+Alla kända inställningar redigeras via korten ovan och sparas i <code>config.json</code>.{unknown_html}
 </div>
 <p class="sub" style="margin-top:.6rem">Det som ännu inte kan ändras här redigeras i <code>config.json</code> — se README → Konfiguration.</p>
 </main>
 </body>
 </html>"""
+SETTINGS_SECURITY_JS = """
+const statusEl = document.getElementById('status');
+document.getElementById('save-settings').addEventListener('click', async () => {
+  const tokenEl = document.getElementById('token');
+  const clearEl = document.getElementById('clear-token');
+  let token = tokenEl.value.trim();
+  if (clearEl.checked) token = "";
+  if (!token && !clearEl.checked) {
+    statusEl.textContent = 'Ange nytt token eller markera "Rensa token".';
+    return;
+  }
+  statusEl.textContent = 'Sparar…';
+  try {
+    const r = await fetch('/api/settings', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ token }),
+    });
+    const d = await r.json();
+    statusEl.textContent = d.detail || (d.ok ? 'Sparat.' : 'Misslyckades.');
+    if (d.ok) { tokenEl.value = ''; clearEl.checked = false; }
+  } catch (e) { statusEl.textContent = 'Fel: ' + e.message; }
+});
+"""
+
+
+SETTINGS_ADVANCED_JS = """
+const statusEl = document.getElementById('status');
+document.getElementById('save-settings').addEventListener('click', async () => {
+  const registryFile = document.getElementById('registry-file').value.trim();
+  const stateDir = document.getElementById('state-dir').value.trim();
+  const opencodeState = document.getElementById('opencode-state').value.trim();
+  statusEl.textContent = 'Sparar…';
+  try {
+    const r = await fetch('/api/settings', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ registry_file: registryFile,
+                             state_dir: stateDir,
+                             opencode_state: opencodeState }),
+    });
+    const d = await r.json();
+    statusEl.textContent = d.detail || (d.ok ? 'Sparat.' : 'Misslyckades.');
+  } catch (e) { statusEl.textContent = 'Fel: ' + e.message; }
+});
+"""
 def render_settings_display():
     """Inställningar → Visning & länkar: datumchip och ny-flik-läge."""
     _, show_date = theme_settings()
@@ -2399,6 +2456,7 @@ def render_settings_server():
     exposure = CFG["exposure"]
     hostname = CFG.get("hostname", "")
     lan_ip = CFG.get("lan_ip", "")
+    local_port = CFG.get("local_port", 4430)
     exp_options = "".join(
         f'<option value="{html.escape(o)}"'
         f'{" selected" if o == exposure else ""}>{html.escape(o)}</option>'
@@ -2435,12 +2493,101 @@ def render_settings_server():
 <input type="text" id="lan-ip" value="{html.escape(lan_ip)}" placeholder="auto-detekterad">
 <span class="hint">Används av lan-backenden; tomt = auto-detekterad.</span>
 </div>
+<div class="settings-row">
+<label for="local-port">Lokal port (local_port)</label>
+<input type="number" id="local-port" min="1" max="65535" value="{html.escape(str(local_port))}">
+<span class="hint">Panelen lyssnar på denna port efter omstart; ändringen sparas direkt i config.json.</span>
+</div>
 <div class="theme-actions">
 <button class="btn" id="save-settings">Spara</button>
 </div>
 <div class="theme-status" id="status"></div>
 </main>
 <script>{SETTINGS_SERVER_JS}</script>
+</body>
+</html>"""
+def render_settings_security():
+    """Inställningar → Säkerhet: åtkomsttoken (sätt/rensa)."""
+    token_state = "satt (dold)" if TOKEN else "ej satt"
+    return f"""<!doctype html>
+<html lang="sv">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+{FAVICON_LINK}
+<title>Säkerhet — Inställningar</title><style>{PAGE_CSS}</style>
+</head>
+<body>
+<main>
+<div class="top-row">
+<div>
+<h1>Säkerhet</h1>
+<p class="sub">Panelens åtkomsttoken — när det är satt krävs token för allt utom /healthz. Lämna fältet tomt om du inte vill ändra.</p>
+</div>
+<span class="topbtns"><a class="btn top" href="/settings">← Inställningar</a><a class="btn top" href="/">← Panelen</a></span>
+</div>
+<div class="theme-group">Token</div>
+<div class="settings-info">Nuvarande token: <code>{token_state}</code></div>
+<div class="settings-row">
+<label for="token">Nytt token</label>
+<input type="password" id="token" value="" autocomplete="new-password" placeholder="nytt token">
+<span class="hint">Sparas i config.json; webbläsaren får token-cookie direkt så du blir inte utelåst.</span>
+</div>
+<label class="theme-item"><input type="checkbox" id="clear-token"><span>Rensa token (ta bort lösenordsskyddet)</span></label>
+<div class="theme-actions">
+<button class="btn" id="save-settings">Spara</button>
+</div>
+<div class="theme-status" id="status"></div>
+</main>
+<script>{SETTINGS_SECURITY_JS}</script>
+</body>
+</html>"""
+
+
+def render_settings_advanced():
+    """Inställningar → Filer & avancerat: registry_file, state_dir,
+    opencode_state."""
+    registry_file = CFG.get("registry_file", "registry.json")
+    state_dir = CFG.get("state_dir", "")
+    opencode_state = CFG.get("opencode_state", "")
+    return f"""<!doctype html>
+<html lang="sv">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+{FAVICON_LINK}
+<title>Filer &amp; avancerat — Inställningar</title><style>{PAGE_CSS}</style>
+</head>
+<body>
+<main>
+<div class="top-row">
+<div>
+<h1>Filer &amp; avancerat</h1>
+<p class="sub">Filsökvägar och avancerad konfiguration — sparas i config.json via /api/settings.</p>
+</div>
+<span class="topbtns"><a class="btn top" href="/settings">← Inställningar</a><a class="btn top" href="/">← Panelen</a></span>
+</div>
+<div class="settings-row">
+<label for="registry-file">registry_file</label>
+<input type="text" id="registry-file" value="{html.escape(str(registry_file))}">
+<span class="hint">Tjänsteregistret (JSON). Relativ sökväg = bredvid panelen; måste finnas och vara giltig JSON. Läses om direkt.</span>
+</div>
+<div class="settings-row">
+<label for="state-dir">state_dir</label>
+<input type="text" id="state-dir" value="{html.escape(str(state_dir))}">
+<span class="hint">Händelser, hjärtslag och loggar. ~ expanderas; gäller direkt.</span>
+</div>
+<div class="settings-row">
+<label for="opencode-state">opencode_state</label>
+<input type="text" id="opencode-state" value="{html.escape(str(opencode_state))}">
+<span class="hint">OpenCode service.json (url + pid) för dynamiska URL:er; gäller direkt.</span>
+</div>
+<div class="theme-actions">
+<button class="btn" id="save-settings">Spara</button>
+</div>
+<div class="theme-status" id="status"></div>
+</main>
+<script>{SETTINGS_ADVANCED_JS}</script>
 </body>
 </html>"""
 # cache för prober (sidan + /api/status delar 5 s)
@@ -2494,12 +2641,14 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", "0")
         self.end_headers()
 
-    def _json(self, obj, code=200):
+    def _json(self, obj, code=200, headers=None):
         body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
         self.send_response(code)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Cache-Control", "no-cache")
         self.send_header("Content-Length", str(len(body)))
+        for k, v in (headers or {}).items():
+            self.send_header(k, v)
         self.end_headers()
         self.wfile.write(body)
 
@@ -2672,7 +2821,8 @@ class Handler(BaseHTTPRequestHandler):
             self._json(history_summary(entries))
             return
         if self.path in ("/theme", "/settings", "/settings/display",
-                         "/settings/server"):
+                         "/settings/server", "/settings/security",
+                         "/settings/advanced"):
             # Inställningar (hubb + undersidor) och Teman — riktig visning
             mode = self.view_mode()
             if mode != "real":
@@ -2687,6 +2837,10 @@ class Handler(BaseHTTPRequestHandler):
                 body = render_settings_display().encode("utf-8")
             elif self.path == "/settings/server":
                 body = render_settings_server().encode("utf-8")
+            elif self.path == "/settings/security":
+                body = render_settings_security().encode("utf-8")
+            elif self.path == "/settings/advanced":
+                body = render_settings_advanced().encode("utf-8")
             else:
                 body = render_settings().encode("utf-8")
             self.send_response(200)
@@ -2998,6 +3152,8 @@ class Handler(BaseHTTPRequestHandler):
         """Spara faktiska panelinställningar (exponering, hostname, LAN-IP,
         visning/länkar) i config.json. Samma skydd som /api/theme: token +
         same-origin + riktig visning. Korrupt config lämnas orört."""
+        global REGISTRY_FILE, OPENCODE_STATE, STATE_DIR, LOG_DIR
+        global EVENTS_FILE, SAMPLES_FILE, TOKEN
         if TOKEN and not self._authorized():
             self._json({"ok": False, "detail": "token krävs"}, code=401)
             return
@@ -3020,8 +3176,9 @@ class Handler(BaseHTTPRequestHandler):
             req = json.loads(self.rfile.read(length) or b"{}")
             if not isinstance(req, dict):
                 raise ValueError("begäran måste vara ett objekt")
-            allowed = {"exposure", "hostname", "lan_ip",
-                       "show_date", "open_new_tab"}
+            allowed = {"exposure", "hostname", "lan_ip", "local_port",
+                       "show_date", "open_new_tab", "registry_file",
+                       "state_dir", "opencode_state", "token"}
             if not req or not any(k in allowed for k in req):
                 raise ValueError("inga inställningar att spara")
             updates = {}
@@ -3059,6 +3216,41 @@ class Handler(BaseHTTPRequestHandler):
                 if not isinstance(req["open_new_tab"], bool):
                     raise ValueError("open_new_tab måste vara bool")
                 updates["open_new_tab"] = req["open_new_tab"]
+            if "local_port" in req:
+                lp = req["local_port"]
+                if (not isinstance(lp, int) or isinstance(lp, bool)
+                        or not 1 <= lp <= 65535):
+                    raise ValueError("local_port måste vara 1–65535")
+                updates["local_port"] = lp
+            for key in ("registry_file", "state_dir", "opencode_state"):
+                if key in req:
+                    val = req[key]
+                    if not isinstance(val, str):
+                        raise ValueError(f"{key} måste vara text")
+                    val = val.strip()
+                    if (not val or len(val) > 4096
+                            or any(c in val for c in ("\n", "\r", "\x00"))):
+                        raise ValueError(f"{key} är ogiltig")
+                    updates[key] = val
+            if "registry_file" in updates:
+                candidate = _abspath(
+                    updates["registry_file"]
+                    if os.path.isabs(updates["registry_file"])
+                    else os.path.join(PANEL_DIR, updates["registry_file"]))
+                reg = _load_json(candidate)
+                if not isinstance(reg, dict) or (
+                        "registry" not in reg and "direct" not in reg):
+                    raise ValueError("registry_file måste finnas och vara "
+                                     "giltig JSON med registry/direct")
+            if "token" in req:
+                tok = req["token"]
+                if not isinstance(tok, str):
+                    raise ValueError("token måste vara text")
+                tok = tok.strip()
+                if len(tok) > 200 or any(c.isspace() for c in tok):
+                    raise ValueError("token får inte innehålla blanksteg "
+                                     "(max 200 tecken)")
+                updates["token"] = tok
         except Exception as e:
             self._json({"ok": False, "detail": f"felaktig begäran: {e}"},
                        code=400)
@@ -3083,7 +3275,9 @@ class Handler(BaseHTTPRequestHandler):
             if "show_date" in updates:
                 themes["show_date"] = updates["show_date"]
             data["themes"] = themes
-            for key in ("exposure", "hostname", "lan_ip", "open_new_tab"):
+            for key in ("exposure", "hostname", "lan_ip", "open_new_tab",
+                        "local_port", "registry_file", "state_dir",
+                        "opencode_state", "token"):
                 if key in updates:
                     data[key] = updates[key]
             tmp = CONFIG_FILE + ".tmp"
@@ -3106,12 +3300,48 @@ class Handler(BaseHTTPRequestHandler):
         if "show_date" in updates:
             themes["show_date"] = updates["show_date"]
             CFG["themes"] = themes
+        if "local_port" in updates:
+            CFG["local_port"] = updates["local_port"]
+        if "registry_file" in updates:
+            CFG["registry_file"] = updates["registry_file"]
+            if not os.environ.get("TAILNET_INDEX_REGISTRY"):
+                REGISTRY_FILE = _abspath(
+                    updates["registry_file"]
+                    if os.path.isabs(updates["registry_file"])
+                    else os.path.join(PANEL_DIR,
+                                      updates["registry_file"]))
+            reload_registry()
+        if "state_dir" in updates:
+            CFG["state_dir"] = updates["state_dir"]
+            STATE_DIR = _abspath(updates["state_dir"])
+            LOG_DIR = os.path.join(STATE_DIR, "logs")
+            EVENTS_FILE = os.path.join(STATE_DIR, "events.jsonl")
+            SAMPLES_FILE = os.path.join(STATE_DIR, "samples.jsonl")
+        if "opencode_state" in updates:
+            CFG["opencode_state"] = updates["opencode_state"]
+            OPENCODE_STATE = _abspath(updates["opencode_state"])
+        if "token" in updates:
+            CFG["token"] = updates["token"]
+            TOKEN = str(updates["token"])
         _host_cache["ts"] = 0.0
         _host_cache["host"] = ""
         _tsip_cache["ip"] = None
         _tsip_cache["ts"] = 0.0
         _probe_cache["ts"] = 0.0
-        self._json({"ok": True, "detail": "Inställningar sparade."})
+        detail = "Inställningar sparade."
+        if ("local_port" in updates
+                and updates["local_port"] != LOCAL_PORT):
+            detail += " local_port gäller efter omstart av panelen."
+        extra_headers = {}
+        if "token" in updates:
+            tok = updates["token"]
+            if tok:
+                extra_headers["Set-Cookie"] = (
+                    f"token={tok}; Max-Age=31536000; SameSite=Strict; Path=/")
+            else:
+                extra_headers["Set-Cookie"] = (
+                    "token=; Max-Age=0; SameSite=Strict; Path=/")
+        self._json({"ok": True, "detail": detail}, headers=extra_headers)
     def log_message(self, fmt, *args):
         sys.stderr.write("[tailnet-index] %s\n" % (fmt % args))
 
@@ -3229,6 +3459,8 @@ def run_self_test():
                       and 'href="/theme"' in text
                       and 'href="/settings/display"' in text
                       and 'href="/settings/server"' in text
+                      and 'href="/settings/security"' in text
+                      and 'href="/settings/advanced"' in text
                       and "config.json" in text
                       and 'id="exposure"' not in text)
                 check("GET /settings (hubb)", ok, f"status {status}")
@@ -3253,10 +3485,33 @@ def run_self_test():
                       and 'id="exposure"' in text
                       and 'id="hostname"' in text
                       and 'id="lan-ip"' in text
+                      and 'id="local-port"' in text
                       and 'id="save-settings"' in text)
                 check("GET /settings/server", ok, f"status {status}")
             except Exception as e:
                 check("GET /settings/server", False, str(e))
+            try:
+                status, _ct, body = fetch(base + "/settings/security")
+                text = body.decode("utf-8", "replace")
+                ok = (status == 200 and "<h1>Säkerhet</h1>" in text
+                      and 'id="token"' in text
+                      and 'id="clear-token"' in text
+                      and 'id="save-settings"' in text)
+                check("GET /settings/security", ok, f"status {status}")
+            except Exception as e:
+                check("GET /settings/security", False, str(e))
+            try:
+                status, _ct, body = fetch(base + "/settings/advanced")
+                text = body.decode("utf-8", "replace")
+                ok = (status == 200
+                      and "<h1>Filer &amp; avancerat</h1>" in text
+                      and 'id="registry-file"' in text
+                      and 'id="state-dir"' in text
+                      and 'id="opencode-state"' in text
+                      and 'id="save-settings"' in text)
+                check("GET /settings/advanced", ok, f"status {status}")
+            except Exception as e:
+                check("GET /settings/advanced", False, str(e))
             try:
                 status, _ct, body = fetch(base + "/theme")
                 text = body.decode("utf-8", "replace")

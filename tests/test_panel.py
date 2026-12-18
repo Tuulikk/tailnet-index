@@ -545,13 +545,12 @@ class TestThemeHTTP(Base):
         self.assertEqual(code, 200)
         self.assertIn("<h1>Inställningar</h1>", body)
         for href in ("/theme", "/settings/display", "/settings/server",
-                     "/setup"):
+                     "/settings/security", "/settings/advanced", "/setup"):
             self.assertIn(f'href="{href}"', body)
         self.assertIn("Övrig config (redigeras i config.json)", body)
-        self.assertIn("local_port=", body)
-        self.assertIn("token=", body)
-        for fid in ("exposure", "hostname", "lan-ip", "show-date",
-                    "open-new-tab", "save-settings"):
+        self.assertIn("config.json", body)
+        for fid in ("exposure", "hostname", "lan-ip", "local-port",
+                    "show-date", "open-new-tab", "token", "save-settings"):
             self.assertNotIn(f'id="{fid}"', body)
         code, disp = self.get(port, "/settings/display")
         self.assertEqual(code, 200)
@@ -561,8 +560,20 @@ class TestThemeHTTP(Base):
         code, srv = self.get(port, "/settings/server")
         self.assertEqual(code, 200)
         self.assertIn("Server &amp; exponering", srv)
-        for fid in ("exposure", "hostname", "lan-ip", "save-settings"):
+        for fid in ("exposure", "hostname", "lan-ip", "local-port",
+                    "save-settings"):
             self.assertIn(f'id="{fid}"', srv)
+        code, sec = self.get(port, "/settings/security")
+        self.assertEqual(code, 200)
+        self.assertIn("Säkerhet", sec)
+        for fid in ("token", "clear-token", "save-settings"):
+            self.assertIn(f'id="{fid}"', sec)
+        code, adv = self.get(port, "/settings/advanced")
+        self.assertEqual(code, 200)
+        self.assertIn("Filer &amp; avancerat", adv)
+        for fid in ("registry-file", "state-dir", "opencode-state",
+                    "save-settings"):
+            self.assertIn(f'id="{fid}"', adv)
         code, theme = self.get(port, "/theme")
         self.assertEqual(code, 200)
         self.assertIn("<h1>Teman</h1>", theme)
@@ -626,6 +637,60 @@ class TestThemeHTTP(Base):
             origin=f"http://127.0.0.1:{port}", payload=payload)
         self.assertEqual(code, 403)  # riktig visning krävs
         self.assertFalse(data["ok"])
+
+    def test_post_settings_advanced_security_and_partial(self):
+        mod, port = self.boot()
+        origin = f"http://127.0.0.1:{port}"
+        # local_port sparas men gäller först vid omstart
+        code, data = post(f"{origin}/api/settings", origin=origin,
+                          payload={"local_port": 4555})
+        self.assertEqual(code, 200)
+        self.assertTrue(data["ok"])
+        self.assertIn("omstart", data["detail"])
+        with open(os.path.join(self.tmp, "config.json"), encoding="utf-8") as f:
+            cfg = json.load(f)
+        self.assertEqual(cfg["local_port"], 4555)
+        _, srv = self.get(port, "/settings/server")
+        self.assertIn('value="4555"', srv)
+        # state_dir/opencode_state sparas och uppdaterar modulens globaler
+        code, data = post(
+            f"{origin}/api/settings", origin=origin,
+            payload={"state_dir": os.path.join(self.tmp, "newstate"),
+                     "opencode_state": os.path.join(self.tmp, "svc.json")})
+        self.assertEqual(code, 200)
+        self.assertEqual(mod.STATE_DIR, os.path.join(self.tmp, "newstate"))
+        self.assertEqual(mod.OPENCODE_STATE,
+                         os.path.join(self.tmp, "svc.json"))
+        # registry_file måste finnas och vara giltig JSON
+        code, data = post(f"{origin}/api/settings", origin=origin,
+                          payload={"registry_file": os.path.join(self.tmp,
+                                                                 "saknas.json")})
+        self.assertEqual(code, 400)
+        reg_path = os.path.join(self.tmp, "registry.json")
+        code, data = post(f"{origin}/api/settings", origin=origin,
+                          payload={"registry_file": reg_path})
+        self.assertEqual(code, 200)
+        self.assertTrue(data["ok"])
+        self.assertEqual(mod.REGISTRY_FILE, reg_path)
+        # token: sätts med cookie, rensas med cookie
+        code, data = post(f"{origin}/api/settings", origin=origin,
+                          payload={"token": "nyckel123"})
+        self.assertEqual(code, 200)
+        self.assertEqual(mod.TOKEN, "nyckel123")
+        self.assertEqual(mod.CFG["token"], "nyckel123")
+        code, data = post(f"{origin}/api/settings", origin=origin,
+                          cookie="token=nyckel123", payload={"token": ""})
+        self.assertEqual(code, 200)
+        self.assertEqual(mod.TOKEN, "")
+        self.assertEqual(mod.CFG["token"], "")
+        # ogiltiga värden avvisas
+        for bad in ({"local_port": 0}, {"local_port": "4430"},
+                    {"token": "har mellanslag"},
+                    {"state_dir": ""}):
+            code, data = post(f"{origin}/api/settings", origin=origin,
+                              payload=bad)
+            self.assertEqual(code, 400)
+            self.assertFalse(data["ok"])
 
     def test_post_theme_requires_origin(self):
         mod, port = self.boot()
@@ -906,7 +971,8 @@ class TestFavicon(Base):
     def test_every_html_view_links_the_favicon(self):
         mod, port = self.boot(exposure="local")
         for path in ("/", "/setup", "/settings", "/settings/display",
-                     "/settings/server", "/theme", "/login"):
+                     "/settings/server", "/settings/security",
+                     "/settings/advanced", "/theme", "/login"):
             code, body = self.get(port, path)
             self.assertEqual(code, 200)
             self.assertIn('/favicon.ico', body)
