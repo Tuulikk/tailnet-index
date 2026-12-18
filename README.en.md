@@ -160,6 +160,27 @@ error (`Restart=on-failure`), the script route gives boot start without
 systemd. tailscaled is a system service and is always started by the
 system's systemd.
 
+### Controlled update
+
+After each change to the panel — run the controlled update (no
+half-finished deploy):
+
+```bash
+bash scripts/update.sh           # checks → restart → post-check
+bash scripts/update.sh --check   # checks only, touches no service
+```
+
+`update.sh` refuses to touch the live panel if any gate fails. The
+built-in self-test (`python3 tailnet-index.py --self-test`) starts an
+isolated candidate on its own port with a temp config/state and exercises
+`/healthz`, the start page (including mobile CSS and favicon links),
+`/settings` + the `/theme` alias, `/favicon.svg`/`.ico` and
+`/api/theme` persistence. Then the unit tests run. Only when everything
+is green is the service restarted (systemd unit if present, otherwise the
+manual process on the configured port — it must be owned by you; otherwise
+everything aborts without stopping anything) and the live version is
+post-checked against the same requirements.
+
 ### Manually
 
 1. `cp config.example.json config.json` and edit (see below).
@@ -334,6 +355,9 @@ follows this rule automatically.
   (`loginctl enable-linger $USER`).
 - Health: `curl http://127.0.0.1:<local_port>/healthz` → `ok` (the port
   comes from config.json; healthz is open even with a token set).
+- **Update:** `bash scripts/update.sh` (checks → restart → post-check);
+  `--check` runs only the checks without touching the service. Built-in
+  self-test: `python3 tailnet-index.py --self-test`.
 - Panel-started services log to `<state_dir>/logs/<id>.log`; systemd
   units are journalled (`journalctl --user -u <unit>`).
 - Changes in `registry.json` are read on panel restart.

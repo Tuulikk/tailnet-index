@@ -629,6 +629,7 @@ SCRIPTS_DIR = os.path.join(os.path.dirname(PANEL), "scripts")
 PANEL_START = os.path.join(SCRIPTS_DIR, "panel-start.sh")
 AUTOSTART = os.path.join(SCRIPTS_DIR, "autostart.sh")
 INSTALL_SH = os.path.join(SCRIPTS_DIR, "install.sh")
+UPDATE_SH = os.path.join(SCRIPTS_DIR, "update.sh")
 
 
 class _HealthzHandler(BaseHTTPRequestHandler):
@@ -650,8 +651,15 @@ class TestPermanentDriftScripts(unittest.TestCase):
     utan maskin-sidoeffekter."""
 
     def test_scripts_pass_syntax_check(self):
-        for s in (INSTALL_SH, PANEL_START, AUTOSTART):
+        for s in (INSTALL_SH, PANEL_START, AUTOSTART, UPDATE_SH):
             subprocess.run(["bash", "-n", s], check=True)
+
+    def test_update_script_help(self):
+        r = subprocess.run(["bash", UPDATE_SH, "--help"],
+                           capture_output=True, text=True, timeout=30)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("--check", r.stdout)
+        self.assertIn("efterkontroll", r.stdout)
 
     def test_panel_start_refuses_duplicate_when_port_serves(self):
         srv = QuietServer(("127.0.0.1", 0), _HealthzHandler)
@@ -861,6 +869,19 @@ class TestMobileLayout(unittest.TestCase):
         self.assertIn(".state { flex-wrap: wrap; row-gap: 0.25rem; }", mobile)
         self.assertIn("overflow-wrap: anywhere;", mobile)
         self.assertLess(idx, css.index("@media (min-width: 56rem)"))
+
+
+class TestBuiltinSelfTest(unittest.TestCase):
+    """Inbyggd funktionskontroll: --self-test startar en isolerad kandidat
+    och verifierar panel/settings/favicon/config-sparning utan live-effekt."""
+
+    def test_builtin_self_test_passes(self):
+        r = subprocess.run([sys.executable, PANEL, "--self-test"],
+                           capture_output=True, text=True, timeout=60)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("SELF-TEST OK", r.stdout)
+        self.assertIn("GET /settings", r.stdout)
+        self.assertIn("POST /api/theme", r.stdout)
 
 
 if __name__ == "__main__":

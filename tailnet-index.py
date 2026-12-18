@@ -2782,16 +2782,193 @@ class Handler(BaseHTTPRequestHandler):
         sys.stderr.write("[tailnet-index] %s\n" % (fmt % args))
 
 
+def run_self_test():
+    """Inbyggd funktionskontroll i isolerad miljö: startar en kandidat av
+    panelen på egen loopback-port med temp-config/state och övar hälsa,
+    startsidan, /settings (+ /theme-alias), /api/theme-sparning samt
+    favicon. Rör aldrig live-config eller live-state."""
+    import tempfile
+    import threading
+    import urllib.request
+    results = []
+
+    def check(label, ok, detail=""):
+        results.append((label, bool(ok), detail))
+        print(("OK   " if ok else "FAIL ") + label +
+              (" — " + detail if detail and not ok else ""), flush=True)
+
+    def fetch(url, timeout=4, data=None, headers=None):
+        req = urllib.request.Request(
+            url, data=data, headers=headers or {},
+            method="POST" if data is not None else "GET")
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return (resp.status, resp.headers.get("Content-Type", ""),
+                    resp.read())
+
+    class _ProbeOk(BaseHTTPRequestHandler):
+        def do_GET(self):
+            body = b"ok"
+            self.send_response(200)
+            self.send_header("Content-Type", "text/plain")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *_args):
+            pass
+
+    backend = ThreadingHTTPServer(("127.0.0.1", 0), _ProbeOk)
+    threading.Thread(target=backend.serve_forever, daemon=True).start()
+    proc = None
+    try:
+        with tempfile.TemporaryDirectory(prefix="tailnet-index-selftest-") as tmp:
+            backend_port = backend.server_address[1]
+            cfg_path = os.path.join(tmp, "config.json")
+            reg_path = os.path.join(tmp, "registry.json")
+            state_dir = os.path.join(tmp, "state")
+            with open(cfg_path, "w", encoding="utf-8") as f:
+                json.dump({"exposure": "local", "hostname": "localhost",
+                           "local_port": 0, "state_dir": state_dir,
+                           "open_new_tab": True, "token": ""}, f)
+            with open(reg_path, "w", encoding="utf-8") as f:
+                json.dump({
+                    "registry": {str(backend_port): {
+                        "name": "Self-test", "kind": "Webb-app",
+                        "desc": "Isolerad självtestbackend"}},
+                    "direct": {}, "self_ports": [443, 4430],
+                }, f)
+            env = dict(os.environ,
+                       TAILNET_INDEX_CONFIG=cfg_path,
+                       TAILNET_INDEX_REGISTRY=reg_path)
+            proc = subprocess.Popen(
+                [sys.executable, os.path.abspath(__file__), "0"],
+                stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                text=True, env=env)
+            lines = []
+            ready = threading.Event()
+
+            def _reader():
+                for line in proc.stdout:
+                    lines.append(line.rstrip())
+                    if "lyssnar på 127.0.0.1:" in line:
+                        ready.set()
+
+            threading.Thread(target=_reader, daemon=True).start()
+            if not ready.wait(12):
+                check("kandidat startar", False,
+                      "; ".join(lines[-5:]) or "ingen lyssnar-rad")
+                return 1
+            port = None
+            for ln in lines:
+                mm = re.search(r"lyssnar på 127\.0\.0\.1:(\d+)", ln)
+                if mm:
+                    port = int(mm.group(1))
+            if not port:
+                check("kandidat startar", False, "port kunde inte tolkas")
+                return 1
+            base = f"http://127.0.0.1:{port}"
+            check("kandidat startar", True, f"port {port}")
+            try:
+                status, _ct, body = fetch(base + "/healthz")
+                check("GET /healthz",
+                      status == 200 and body.strip() == b"ok",
+                      f"status {status}")
+            except Exception as e:
+                check("GET /healthz", False, str(e))
+            try:
+                status, _ct, body = fetch(base + "/")
+                text = body.decode("utf-8", "replace")
+                ok = (status == 200 and "⚙ Inställningar" in text
+                      and 'href="/settings"' in text
+                      and "Self-test" in text
+                      and "@media (max-width: 40rem)" in text
+                      and 'href="/favicon.svg"' in text
+                      and 'href="/favicon.ico"' in text)
+                check("GET / (panel + mobil-CSS + favicon)", ok,
+                      f"status {status}")
+            except Exception as e:
+                check("GET / (panel + mobil-CSS + favicon)", False, str(e))
+            for path in ("/settings", "/theme"):
+                try:
+                    status, _ct, body = fetch(base + path)
+                    text = body.decode("utf-8", "replace")
+                    ok = (status == 200 and "<h1>Inställningar</h1>" in text
+                          and 'id="open-new-tab"' in text
+                          and 'id="show-date"' in text)
+                    check(f"GET {path} (inställningar)", ok,
+                          f"status {status}")
+                except Exception as e:
+                    check(f"GET {path} (inställningar)", False, str(e))
+            try:
+                status, ct, body = fetch(base + "/favicon.svg")
+                check("GET /favicon.svg",
+                      status == 200 and ct.startswith("image/svg+xml")
+                      and body.lstrip().startswith(b"<svg"),
+                      f"status {status} ct {ct}")
+            except Exception as e:
+                check("GET /favicon.svg", False, str(e))
+            try:
+                status, ct, body = fetch(base + "/favicon.ico")
+                check("GET /favicon.ico",
+                      status == 200 and ct.startswith("image/x-icon")
+                      and body[:4] == b"\x00\x00\x01\x00",
+                      f"status {status} ct {ct}")
+            except Exception as e:
+                check("GET /favicon.ico", False, str(e))
+            try:
+                payload = json.dumps({"disabled": ["lucia"],
+                                      "show_date": False,
+                                      "open_new_tab": False}).encode()
+                status, _ct, body = fetch(
+                    base + "/api/theme", data=payload,
+                    headers={"Content-Type": "application/json",
+                             "Origin": base})
+                data = json.loads(body.decode("utf-8", "replace"))
+                with open(cfg_path, encoding="utf-8") as f:
+                    saved = json.load(f)
+                ok = (status == 200 and data.get("ok") is True
+                      and saved.get("open_new_tab") is False
+                      and saved.get("exposure") == "local"
+                      and saved.get("themes", {}).get("show_date") is False)
+                check("POST /api/theme (sparar config)", ok,
+                      f"status {status}")
+                status, _ct, body = fetch(base + "/")
+                check("ny flik-inställning slår igenom",
+                      b"const OPEN_NEW_TAB = false;" in body,
+                      f"status {status}")
+            except Exception as e:
+                check("POST /api/theme (sparar config)", False, str(e))
+    finally:
+        if proc is not None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=5)
+            except Exception:
+                proc.kill()
+        backend.shutdown()
+        backend.server_close()
+    failed = [r for r in results if not r[1]]
+    if failed:
+        print(f"SELF-TEST MISSLYCKADES: {len(failed)} av {len(results)} "
+              "kontroller föll", flush=True)
+        return 1
+    print(f"SELF-TEST OK: {len(results)} kontroller gröna", flush=True)
+    return 0
 def main():
     global LOCAL_PORT
     port = LOCAL_PORT
     if len(sys.argv) > 1:
         port = int(sys.argv[1])
-        LOCAL_PORT = port
     server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
-    print(f"[tailnet-index] lyssnar på 127.0.0.1:{port}")
-    server.serve_forever()
+    LOCAL_PORT = server.server_address[1]
+    print(f"[tailnet-index] lyssnar på 127.0.0.1:{LOCAL_PORT}", flush=True)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
 
 
 if __name__ == "__main__":
+    if len(sys.argv) > 1 and sys.argv[1] in ("--self-test", "--selftest"):
+        sys.exit(run_self_test())
     main()

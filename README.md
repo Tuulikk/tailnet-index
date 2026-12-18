@@ -158,6 +158,26 @@ Vägarna är alternativ, inte tillägg: systemd ger auto-restart vid fel
 (`Restart=on-failure`), script-vägen ger boot-start utan systemd.
 tailscaled är system-tjänst och startas alltid av systems systemd.
 
+### Kontrollerad uppdatering
+
+Efter varje ändring av panelen — kör den kontrollerade uppdateringen
+(ingen halvfärdig deploy):
+
+```bash
+bash scripts/update.sh           # kontroller → omstart → efterkontroll
+bash scripts/update.sh --check   # bara kontrollerna, rör ingen tjänst
+```
+
+`update.sh` vägrar röra live-panelen om någon gate faller. Det inbyggda
+självtestet (`python3 tailnet-index.py --self-test`) startar en isolerad
+kandidat på egen port med temp-config/state och övar `/healthz`,
+startsidan (inkl. mobil-CSS och favicon-länkar), `/settings` +
+`/theme`-alias, `/favicon.svg`/`.ico` samt `/api/theme`-sparningen.
+Därefter körs enhetstesterna. Först om allt är grönt startas tjänsten om
+(systemd-unit om den finns, annars manuell process på konfigurerad port —
+måste ägas av dig; annars avbryts allt utan att stoppa något) och
+live-versionen efterkontrolleras mot samma krav.
+
 ### Manuellt
 
 1. `cp config.example.json config.json` och redigera (se nedan).
@@ -330,6 +350,9 @@ automatiskt.
   (`loginctl enable-linger $USER`).
 - Hälsa: `curl http://127.0.0.1:<local_port>/healthz` → `ok` (porten
   kommer från config.json; healthz är öppen även med token satt).
+- **Uppdatering:** `bash scripts/update.sh` (kontroller → omstart →
+  efterkontroll); `--check` kör bara kontrollerna utan att röra tjänsten.
+  Inbyggt självtest: `python3 tailnet-index.py --self-test`.
 - Panelstartade tjänster loggar till `<state_dir>/logs/<id>.log`;
   systemd-units journalas (`journalctl --user -u <unit>`).
 - Ändringar i `registry.json` läses om vid omstart av panelen.
