@@ -539,15 +539,30 @@ class TestThemeHTTP(Base):
         self.assertIn('href="/settings"', body)  # synlig även i privacy — kräver riktig visning
         self.assertNotIn('id="hist-btn"', body)
 
-    def test_settings_page_has_config_fields_and_themes_are_separate(self):
+    def test_settings_hub_links_subpages_and_has_no_fields(self):
         mod, port = self.boot()
         code, body = self.get(port, "/settings")
         self.assertEqual(code, 200)
         self.assertIn("<h1>Inställningar</h1>", body)
+        for href in ("/theme", "/settings/display", "/settings/server",
+                     "/setup"):
+            self.assertIn(f'href="{href}"', body)
+        self.assertIn("Övrig config (redigeras i config.json)", body)
+        self.assertIn("local_port=", body)
+        self.assertIn("token=", body)
         for fid in ("exposure", "hostname", "lan-ip", "show-date",
                     "open-new-tab", "save-settings"):
-            self.assertIn(f'id="{fid}"', body)
-        self.assertIn('href="/theme"', body)  # teman-länk finns på inställningssidan
+            self.assertNotIn(f'id="{fid}"', body)
+        code, disp = self.get(port, "/settings/display")
+        self.assertEqual(code, 200)
+        self.assertIn("Visning &amp; länkar", disp)
+        for fid in ("show-date", "open-new-tab", "save-settings"):
+            self.assertIn(f'id="{fid}"', disp)
+        code, srv = self.get(port, "/settings/server")
+        self.assertEqual(code, 200)
+        self.assertIn("Server &amp; exponering", srv)
+        for fid in ("exposure", "hostname", "lan-ip", "save-settings"):
+            self.assertIn(f'id="{fid}"', srv)
         code, theme = self.get(port, "/theme")
         self.assertEqual(code, 200)
         self.assertIn("<h1>Teman</h1>", theme)
@@ -577,11 +592,13 @@ class TestThemeHTTP(Base):
         self.assertIs(cfg["open_new_tab"], False)
         self.assertIs(cfg["themes"]["show_date"], False)
         self.assertEqual(cfg["themes"]["disabled"], [])
-        _, settings = self.get(port, "/settings")
-        self.assertIn('value="new.example.org"', settings)
-        self.assertIn('value="192.168.1.50"', settings)
-        self.assertIn('<option value="local" selected>', settings)
-        self.assertNotIn('id="open-new-tab" checked', settings)
+        _, srv = self.get(port, "/settings/server")
+        self.assertIn('value="new.example.org"', srv)
+        self.assertIn('value="192.168.1.50"', srv)
+        self.assertIn('<option value="local" selected>', srv)
+        _, disp = self.get(port, "/settings/display")
+        self.assertNotIn('id="open-new-tab" checked', disp)
+        self.assertNotIn('id="show-date" checked', disp)
         _, home = self.get(port, "/")
         self.assertNotIn('class="date-chip"', home)
         self.assertNotIn('target="_blank"', home.split("<script>")[0])
@@ -823,15 +840,13 @@ class TestUrlVariants(Base):
         ts_url = f"https://{HOSTNAME}:{port}/"
         _, body = self.get(port, "/")
         self.assertIn('target="_blank" rel="noopener noreferrer"', body)
-        _, settings_page = self.get(port, "/settings")
-        self.assertIn('id="open-new-tab" checked', settings_page)
-        # Stäng av via webbvyns inställningar (POST /api/settings).
+        _, display_page = self.get(port, "/settings/display")
+        self.assertIn('id="open-new-tab" checked', display_page)
+        # Stäng av via webbvyns inställningar (POST /api/settings, partiell).
         code, data = post(
             f"http://127.0.0.1:{port}/api/settings",
             origin=f"http://127.0.0.1:{port}",
-            payload={"exposure": "tailscale", "hostname": HOSTNAME,
-                     "lan_ip": "", "show_date": True,
-                     "open_new_tab": False})
+            payload={"open_new_tab": False})
         self.assertEqual(code, 200)
         self.assertTrue(data["ok"])
         with open(os.path.join(self.tmp, "config.json"),
@@ -842,15 +857,13 @@ class TestUrlVariants(Base):
         self.assertNotIn('target="_blank"', body.split("<script>")[0])
         self.assertIn("const OPEN_NEW_TAB = false;", body)
         self.assertIn(f'<a href="{ts_url}">{REAL_NAME}</a>', body)
-        _, settings_page = self.get(port, "/settings")
-        self.assertNotIn('id="open-new-tab" checked', settings_page)
+        _, display_page = self.get(port, "/settings/display")
+        self.assertNotIn('id="open-new-tab" checked', display_page)
         # Ogiltig typ avvisas (config orörd).
         code, data = post(
             f"http://127.0.0.1:{port}/api/settings",
             origin=f"http://127.0.0.1:{port}",
-            payload={"exposure": "tailscale", "hostname": HOSTNAME,
-                     "lan_ip": "", "show_date": True,
-                     "open_new_tab": "ja"})
+            payload={"open_new_tab": "ja"})
         self.assertEqual(code, 400)
         self.assertFalse(data["ok"])
 
@@ -892,7 +905,8 @@ class TestFavicon(Base):
 
     def test_every_html_view_links_the_favicon(self):
         mod, port = self.boot(exposure="local")
-        for path in ("/", "/setup", "/settings", "/theme", "/login"):
+        for path in ("/", "/setup", "/settings", "/settings/display",
+                     "/settings/server", "/theme", "/login"):
             code, body = self.get(port, path)
             self.assertEqual(code, 200)
             self.assertIn('/favicon.ico', body)

@@ -49,11 +49,12 @@ The root of your domain becomes an index — not some single app's page.
   addresses on `example.com` and counts). Masking is done server-side and
   applies to the page, embedded JSON and API — the copy buttons can never
   copy anything that is not rendered.
-- **Settings** (`/settings`) — actual panel settings saved to
-  config.json: exposure (`tailscale`/`local`/`lan`/`manual`), hostname,
-  LAN IP, the Swedish date chip ("tis 15 dec 2026 - 19:54") and "Open
-  service links in a new tab". The button is labelled **⚙ Inställningar**
-  (visible in privacy too; changes require real view).
+- **Settings** (`/settings`) — hub gathering the subpages:
+  **Teman** (`/theme`), **Visning & länkar** (`/settings/display`) and
+  **Server & exponering** (`/settings/server`), plus help (`/setup`) and
+  an "Övrig config (redigeras i config.json)" box for what cannot yet be
+  changed in the web UI. The button is labelled **⚙ Inställningar** (visible
+  in privacy too; changes require real view).
 - **Themes** (`/theme`) — subtle mood: season accent + glyph
   (🌸 ☀️ 🍂 ❄️) and special days (Lucia, Midsummer's Eve/Day with the
   moving Friday rule, Christmas Eve, New Year's Eve, May the 4th). Toggle
@@ -102,11 +103,12 @@ a given sister is alive (e.g. "only prod or test at the same time").
 
 ![Example 2 mode — all content is invented](docs/screenshots/02-panel-example.png)
 
-**Settings.** The ⚙ button (or the footer link) opens `/settings`:
-exposure, hostname, LAN IP, the Swedish date chip up top right and
-"Open service links in a new tab". Saved to config.json via
-`/api/settings`. Themes live on their own page: `/theme` (seasons,
-special days).
+**Settings.** The ⚙ button (or the footer link) opens `/settings` — a
+hub with the cards **Teman** (`/theme`), **Visning & länkar`
+(`/settings/display`: date chip + new tab) and **Server & exponering**
+(`/settings/server`: exposure, hostname, LAN IP), plus `/setup` and an
+"Övrig config (redigeras i config.json)" box for settings not yet editable
+in the web UI. Forms save via `/api/settings`.
 
 **Tool row.** ⧉ Copy list (as text), 📊 History (7 days of availability
 + events with source labeling), ⇅ Order (drag up/down, saved), 👁 View
@@ -174,8 +176,9 @@ bash scripts/update.sh --check   # checks only, touches no service
 built-in self-test (`python3 tailnet-index.py --self-test`) starts an
 isolated candidate on its own port with a temp config/state and exercises
 `/healthz`, the start page (including mobile CSS and favicon links),
-`/settings` (actual settings), `/theme` (themes), `/favicon.svg`/`.ico`
-and `/api/settings` + `/api/theme` persistence. Then the unit tests run. Only when everything
+`/settings` (hub), `/settings/display` (display & links),
+`/settings/server` (server & exposure), `/theme` (themes),
+`/favicon.svg`/`.ico` and `/api/settings` + `/api/theme` persistence. Then the unit tests run. Only when everything
 is green is the service restarted (systemd unit if present, otherwise the
 manual process on the configured port — it must be owned by you; otherwise
 everything aborts without stopping anything) and the live version is
@@ -256,7 +259,7 @@ All keys are optional (defaults apply).
 | `token` | `""` | optional token — see security model |
 | `registry_file` | `registry.json` | path to the registry; relative = next to the panel |
 | `themes` | `{"disabled": [], "show_date": true}` | theme settings — written via the `/theme` page, not by hand |
-| `open_new_tab` | `true` | open service links in a new tab — set (and written) via the `/settings` page |
+| `open_new_tab` | `true` | open service links in a new tab — set (and written) via `/settings/display` |
 
 The web UI changes `exposure`, `hostname`, `lan_ip`, `themes.show_date` and
 `open_new_tab` via `/settings`, and themes via `/theme`.

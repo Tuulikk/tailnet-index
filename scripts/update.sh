@@ -155,10 +155,21 @@ checks.append(("startsida (Inställningar + mobil-CSS + favicon)", (
     and 'href="/favicon.ico"' in text)))
 status, _ct, body = get("/settings")
 text = body.decode("utf-8", "replace")
-checks.append(("/settings (Inställningar + config-fält)", (
+checks.append(("/settings (hubb)", (
     status == 200 and "<h1>Inställningar</h1>" in text
+    and 'href="/theme"' in text and 'href="/settings/display"' in text
+    and 'href="/settings/server"' in text and "config.json" in text)))
+status, _ct, body = get("/settings/display")
+text = body.decode("utf-8", "replace")
+checks.append(("/settings/display (Visning & länkar)", (
+    status == 200 and "Visning &amp; länkar" in text
+    and 'id="show-date"' in text and 'id="open-new-tab"' in text)))
+status, _ct, body = get("/settings/server")
+text = body.decode("utf-8", "replace")
+checks.append(("/settings/server (Server & exponering)", (
+    status == 200 and "Server &amp; exponering" in text
     and 'id="exposure"' in text and 'id="hostname"' in text
-    and 'id="open-new-tab"' in text and 'id="show-date"' in text)))
+    and 'id="lan-ip"' in text)))
 status, _ct, body = get("/theme")
 text = body.decode("utf-8", "replace")
 checks.append(("/theme (Teman)", (
