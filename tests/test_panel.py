@@ -497,7 +497,9 @@ class TestThemeHTTP(Base):
             self.assertIn(f'data-theme-id="{tid}"', body)
         self.assertIn('data-group-toggle="season"', body)
         self.assertIn('data-group-toggle="day"', body)
-        self.assertIn('id="show-date"', body)
+        self.assertIn("<h1>Teman</h1>", body)
+        self.assertNotIn('id="show-date"', body)
+        self.assertNotIn('id="open-new-tab"', body)
         self.assertIn('id="save"', body)
 
     def test_theme_page_blocked_outside_real_mode(self):
@@ -537,17 +539,76 @@ class TestThemeHTTP(Base):
         self.assertIn('href="/settings"', body)  # synlig även i privacy — kräver riktig visning
         self.assertNotIn('id="hist-btn"', body)
 
-    def test_settings_page_alias_and_home_button(self):
+    def test_settings_page_has_config_fields_and_themes_are_separate(self):
         mod, port = self.boot()
-        for path in ("/settings", "/theme"):
-            code, body = self.get(port, path)
-            self.assertEqual(code, 200)
-            self.assertIn("<h1>Inställningar</h1>", body)
-            self.assertIn('id="open-new-tab"', body)
+        code, body = self.get(port, "/settings")
+        self.assertEqual(code, 200)
+        self.assertIn("<h1>Inställningar</h1>", body)
+        for fid in ("exposure", "hostname", "lan-ip", "show-date",
+                    "open-new-tab", "save-settings"):
+            self.assertIn(f'id="{fid}"', body)
+        self.assertIn('href="/theme"', body)  # teman-länk finns på inställningssidan
+        code, theme = self.get(port, "/theme")
+        self.assertEqual(code, 200)
+        self.assertIn("<h1>Teman</h1>", theme)
+        self.assertIn("data-theme-id", theme)
+        self.assertNotIn('id="open-new-tab"', theme)
+        self.assertNotIn('id="exposure"', theme)
         _, home = self.get(port, "/")
         self.assertIn('href="/settings"', home)
         self.assertIn("⚙ Inställningar", home)
         self.assertNotIn("🎨 Teman", home)
+
+    def test_post_settings_persists_validates_and_updates_live(self):
+        mod, port = self.boot()
+        payload = {"exposure": "local", "hostname": "new.example.org",
+                   "lan_ip": "192.168.1.50", "show_date": False,
+                   "open_new_tab": False}
+        code, data = post(
+            f"http://127.0.0.1:{port}/api/settings",
+            origin=f"http://127.0.0.1:{port}", payload=payload)
+        self.assertEqual(code, 200)
+        self.assertTrue(data["ok"])
+        with open(os.path.join(self.tmp, "config.json"), encoding="utf-8") as f:
+            cfg = json.load(f)
+        self.assertEqual(cfg["exposure"], "local")
+        self.assertEqual(cfg["hostname"], "new.example.org")
+        self.assertEqual(cfg["lan_ip"], "192.168.1.50")
+        self.assertIs(cfg["open_new_tab"], False)
+        self.assertIs(cfg["themes"]["show_date"], False)
+        self.assertEqual(cfg["themes"]["disabled"], [])
+        _, settings = self.get(port, "/settings")
+        self.assertIn('value="new.example.org"', settings)
+        self.assertIn('value="192.168.1.50"', settings)
+        self.assertIn('<option value="local" selected>', settings)
+        self.assertNotIn('id="open-new-tab" checked', settings)
+        _, home = self.get(port, "/")
+        self.assertNotIn('class="date-chip"', home)
+        self.assertNotIn('target="_blank"', home.split("<script>")[0])
+        # Ogiltiga värden avvisas och lämnar config orörd.
+        bad_cases = (
+            {"exposure": "bogus", "hostname": "", "lan_ip": "",
+             "show_date": True, "open_new_tab": True},
+            {"exposure": "local", "hostname": "har mellanslag", "lan_ip": "",
+             "show_date": True, "open_new_tab": True},
+            {"exposure": "local", "hostname": "", "lan_ip": "inte-en-ip",
+             "show_date": True, "open_new_tab": True},
+            {"exposure": "local", "hostname": "", "lan_ip": "",
+             "show_date": True, "open_new_tab": "ja"},
+        )
+        for bad in bad_cases:
+            code, data = post(
+                f"http://127.0.0.1:{port}/api/settings",
+                origin=f"http://127.0.0.1:{port}", payload=bad)
+            self.assertEqual(code, 400)
+            self.assertFalse(data["ok"])
+        code, _ = post(f"http://127.0.0.1:{port}/api/settings", payload=payload)
+        self.assertEqual(code, 403)  # origin krävs
+        code, data = post(
+            f"http://127.0.0.1:{port}/api/settings", cookie="mode=example2",
+            origin=f"http://127.0.0.1:{port}", payload=payload)
+        self.assertEqual(code, 403)  # riktig visning krävs
+        self.assertFalse(data["ok"])
 
     def test_post_theme_requires_origin(self):
         mod, port = self.boot()
@@ -762,13 +823,14 @@ class TestUrlVariants(Base):
         ts_url = f"https://{HOSTNAME}:{port}/"
         _, body = self.get(port, "/")
         self.assertIn('target="_blank" rel="noopener noreferrer"', body)
-        _, theme = self.get(port, "/theme")
-        self.assertIn('id="open-new-tab" checked', theme)
-        # Stäng av via webbvyns inställningar (POST /api/theme).
+        _, settings_page = self.get(port, "/settings")
+        self.assertIn('id="open-new-tab" checked', settings_page)
+        # Stäng av via webbvyns inställningar (POST /api/settings).
         code, data = post(
-            f"http://127.0.0.1:{port}/api/theme",
+            f"http://127.0.0.1:{port}/api/settings",
             origin=f"http://127.0.0.1:{port}",
-            payload={"disabled": [], "show_date": True,
+            payload={"exposure": "tailscale", "hostname": HOSTNAME,
+                     "lan_ip": "", "show_date": True,
                      "open_new_tab": False})
         self.assertEqual(code, 200)
         self.assertTrue(data["ok"])
@@ -780,13 +842,14 @@ class TestUrlVariants(Base):
         self.assertNotIn('target="_blank"', body.split("<script>")[0])
         self.assertIn("const OPEN_NEW_TAB = false;", body)
         self.assertIn(f'<a href="{ts_url}">{REAL_NAME}</a>', body)
-        _, theme = self.get(port, "/theme")
-        self.assertNotIn('id="open-new-tab" checked', theme)
+        _, settings_page = self.get(port, "/settings")
+        self.assertNotIn('id="open-new-tab" checked', settings_page)
         # Ogiltig typ avvisas (config orörd).
         code, data = post(
-            f"http://127.0.0.1:{port}/api/theme",
+            f"http://127.0.0.1:{port}/api/settings",
             origin=f"http://127.0.0.1:{port}",
-            payload={"disabled": [], "show_date": True,
+            payload={"exposure": "tailscale", "hostname": HOSTNAME,
+                     "lan_ip": "", "show_date": True,
                      "open_new_tab": "ja"})
         self.assertEqual(code, 400)
         self.assertFalse(data["ok"])
@@ -868,6 +931,7 @@ class TestMobileLayout(unittest.TestCase):
                       mobile)
         self.assertIn(".state { flex-wrap: wrap; row-gap: 0.25rem; }", mobile)
         self.assertIn("overflow-wrap: anywhere;", mobile)
+        self.assertIn(".theme-actions .btn { width: auto;", css)
         self.assertLess(idx, css.index("@media (min-width: 56rem)"))
 
 

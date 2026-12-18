@@ -48,15 +48,16 @@ Roten på din domän blir ett index — inte någon enskild apps sida.
   på `example.com` och antal). Maskningen görs på servern och gäller
   sidan, inbäddad JSON och API — kopieringsknapparna kan aldrig kopiera
   något som inte renderas.
-- **Inställningar** (`/settings`, alias `/theme`) — samlad webb-UI för
-  teman (säsong-ackcent + glyph 🌸 ☀️ 🍂 ❄️ och särdagar: Lucia,
-  midsommarafton/dag med flyttande fredagsregel, julafton, nyårsafton,
-  May the 4th), valbart svenskt datumchip ("tis 15 dec 2026 - 19:54")
-  uppe till höger samt länkar i ny flik. Toggla per tema, per grupp eller
-  alla; sparas till config.json. Teman visas bara i riktig + privacy-läge
-  — exempel-lägena förblir rent (inbillade världar). Knappen heter
-  **⚙ Inställningar** (synlig även i privacy; ändringar kräver riktig
-  visning).
+- **Inställningar** (`/settings`) — faktiska panelinställningar som
+  sparas i config.json: exponering (`tailscale`/`local`/`lan`/`manual`),
+  hostname, LAN-IP, datumchip ("tis 15 dec 2026 - 19:54") och "Öppna
+  tjänstelänkar i ny flik". Knappen heter **⚙ Inställningar** (synlig även
+  i privacy; ändringar kräver riktig visning).
+- **Teman** (`/theme`) — subtil stämning: säsong-ackcent + glyph
+  (🌸 ☀️ 🍂 ❄️) och särdagar (Lucia, midsommarafton/dag med flyttande
+  fredagsregel, julafton, nyårsafton, May the 4th). Toggla per tema, per
+  grupp eller alla; sparas till config.json. Teman visas bara i riktig +
+  privacy-läge — exempel-lägena förblir rent (inbillade världar).
 - **Webbläsarikon** — `favicon.svg`/`favicon.ico` (svans till vänster +
   fyra punktnoder till höger), serveras på `/favicon.svg` och
   `/favicon.ico` och länkas i alla HTML-vyer (även login/notice).
@@ -100,13 +101,10 @@ en angiven syster lever (t.ex. "bara prod eller test samtidigt").
 
 ![Exempel 2-läget — allt innehåll är påhittat](docs/screenshots/02-panel-example.png)
 
-**Inställningar.** ⚙-knappen (eller länken i sidfoten) öppnar `/settings`
-(alias `/theme`): teman — årstider (vår 🌸, sommar ☀️, höst 🍂,
-vinter ❄️) och särdagar (Lucia, midsommarafton/dag med flyttande
-fredagsregel, julafton, nyårsafton, May the 4th) — samt visning:
-svenskt datumchip uppe till höger och "Öppna tjänstelänkar i ny flik".
-Sparas till config.json. Teman visas bara i riktig + privacy-läge —
-exempel-lägena förblir rent.
+**Inställningar.** ⚙-knappen (eller länken i sidfoten) öppnar `/settings`:
+exponering, hostname, LAN-IP, svenskt datumchip uppe till höger och
+"Öppna tjänstelänkar i ny flik". Sparas till config.json via
+`/api/settings`. Teman ligger på en egen sida: `/theme` (årstider, särdagar).
 
 **Verktygsrad.** ⧉ Kopiera lista (som text), 📊 Historik (7 dagars
 tillgänglighet + händelser med källmärkning), ⇅ Ordning (dra upp/ner,
@@ -171,8 +169,9 @@ bash scripts/update.sh --check   # bara kontrollerna, rör ingen tjänst
 `update.sh` vägrar röra live-panelen om någon gate faller. Det inbyggda
 självtestet (`python3 tailnet-index.py --self-test`) startar en isolerad
 kandidat på egen port med temp-config/state och övar `/healthz`,
-startsidan (inkl. mobil-CSS och favicon-länkar), `/settings` +
-`/theme`-alias, `/favicon.svg`/`.ico` samt `/api/theme`-sparningen.
+startsidan (inkl. mobil-CSS och favicon-länkar), `/settings` (faktiska
+inställningar), `/theme` (teman), `/favicon.svg`/`.ico` samt
+`/api/settings`- och `/api/theme`-sparningen.
 Därefter körs enhetstesterna. Först om allt är grönt startas tjänsten om
 (systemd-unit om den finns, annars manuell process på konfigurerad port —
 måste ägas av dig; annars avbryts allt utan att stoppa något) och
@@ -251,8 +250,11 @@ Alla nycklar är valfria (defaults tillämpas).
 | `lan_ip` | `""` | LAN-IP för `lan`-backenden; tomt = auto-detekterad |
 | `token` | `""` | valfri token — se säkerhetsmodell |
 | `registry_file` | `registry.json` | sökväg till registret; relativ = bredvid panelen |
-| `themes` | `{"disabled": [], "show_date": true}` | tema-inställningar — skrivs via `/settings`-sidan (alias `/theme`), inte för hand |
+| `themes` | `{"disabled": [], "show_date": true}` | tema-inställningar — skrivs via `/theme`-sidan, inte för hand |
 | `open_new_tab` | `true` | öppna tjänstelänkar i ny flik — ställs in (och skrivs) via `/settings`-sidan |
+
+Webb-UI:t ändrar `exposure`, `hostname`, `lan_ip`, `themes.show_date` och
+`open_new_tab` via `/settings` samt teman via `/theme`.
 
 Avancerat: `TAILNET_INDEX_CONFIG` och `TAILNET_INDEX_REGISTRY`
 överrider sökvägarna (används av testerna).

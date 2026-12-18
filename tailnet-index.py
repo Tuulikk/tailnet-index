@@ -1211,6 +1211,21 @@ main { max-width: 44rem; margin: 3rem auto; padding: 0 1rem; }
               padding: 0.5rem 0.7rem; cursor: pointer; }
 .theme-item input { accent-color: var(--theme-accent, #e2a83d); }
 .theme-actions { display: flex; gap: 0.5rem; margin-top: 1rem; flex-wrap: wrap; }
+.theme-actions .btn { width: auto; height: 32px; padding: 0 0.9rem;
+                      font-size: 0.85rem; }
+.settings-row { display: flex; flex-direction: column; gap: 0.25rem;
+                margin: 0.6rem 0; }
+.settings-row label { font-size: 0.85rem; color: #b4b8c8; }
+.settings-row input[type="text"], .settings-row select {
+  background: #141822; border: 1px solid #3a4056; border-radius: 8px;
+  color: #e9eaf0; padding: 0.45rem 0.6rem; font-size: 0.9rem;
+  width: 100%; max-width: 26rem; box-sizing: border-box; }
+.settings-row .hint { font-size: 0.75rem; color: #737a90; }
+.settings-info { font-size: 0.82rem; color: #9aa0b2; line-height: 1.5;
+  background: #1c1f29; border: 1px solid #2b3040; border-radius: 8px;
+  padding: 0.6rem 0.8rem; margin-top: 0.5rem; }
+.settings-info code { background: #242836; border-radius: 4px;
+  padding: 0.05rem 0.3rem; }
 .theme-status { margin-top: 0.6rem; font-size: 0.85rem; color: #8b90a3;
                 min-height: 1.2em; }
 .btn.top { width: auto; height: 30px; padding: 0 0.75rem; font-size: 0.82rem;
@@ -2161,15 +2176,12 @@ document.getElementById('all-off').addEventListener('click', () => {
 document.getElementById('save').addEventListener('click', async () => {
   const disabled = [...document.querySelectorAll('[data-theme-id]')]
     .filter(b => !b.checked).map(b => b.dataset.themeId);
-  const showDate = document.getElementById('show-date').checked;
-  const openNewTab = document.getElementById('open-new-tab').checked;
   statusEl.textContent = 'Sparar…';
   try {
     const r = await fetch('/api/theme', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ disabled, show_date: showDate,
-                             open_new_tab: openNewTab }),
+      body: JSON.stringify({ disabled }),
     });
     const d = await r.json();
     statusEl.textContent = d.detail || (d.ok ? 'Sparat.' : 'Misslyckades.');
@@ -2182,10 +2194,9 @@ syncGroups();
 """
 
 
-def render_theme(disabled, show_date, open_new_tab=True):
-    """Tema-/inställningssida: toggla teman per tema/grupp/alla +
-    datumvisning + länkar i ny flik. Sparas via /api/theme (skyddad
-    som /api/order)."""
+def render_theme(disabled):
+    """Teman-sida: toggla teman per tema/grupp/alla. Sparas via /api/theme
+    (skyddad som /api/order)."""
     disabled = set(disabled)
     today = date.today()
     season = next((t for t in THEMES if t["group"] == "season"
@@ -2209,30 +2220,24 @@ def render_theme(disabled, show_date, open_new_tab=True):
             f'{" checked" if all_on else ""}> {html.escape(glabel)}'
             f' (toggle alla)</label></div>'
             f'<div class="theme-list">{"".join(items)}</div>')
-    show_checked = " checked" if show_date else ""
-    new_tab_checked = " checked" if open_new_tab else ""
     return f"""<!doctype html>
 <html lang="sv">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 {FAVICON_LINK}
-<title>Inställningar — Tailnet</title><style>{PAGE_CSS}</style>
+<title>Teman — Tailnet</title><style>{PAGE_CSS}</style>
 </head>
 <body{body_style}>
 <main>
 <div class="top-row">
 <div>
-<h1>Inställningar</h1>
-<p class="sub">Teman, datumvisning och länkar i ny flik — ändras här och sparas i config.json.</p>
+<h1>Teman</h1>
+<p class="sub">Säsongvariation och särdagar — subtil stämning. Toggla per tema, per grupp eller alla. Sparas till config.json.</p>
 </div>
-<span class="topbtns"><a class="btn top" href="/">← Tillbaka till panelen</a></span>
+<span class="topbtns"><a class="btn top" href="/settings">⚙ Inställningar</a><a class="btn top" href="/">← Tillbaka till panelen</a></span>
 </div>
-<div class="theme-group">Teman</div>
 {''.join(groups_html)}
-<div class="theme-group">Visning</div>
-<label class="theme-item"><input type="checkbox" id="show-date"{show_checked}><span>Visa datum (veckodag + datum + år, uppe till höger)</span></label>
-<label class="theme-item"><input type="checkbox" id="open-new-tab"{new_tab_checked}><span>Öppna tjänstelänkar i ny flik (annars i samma flik)</span></label>
 <div class="theme-actions">
 <button class="btn" id="all-on">Alla på</button>
 <button class="btn" id="all-off">Alla av</button>
@@ -2245,6 +2250,105 @@ def render_theme(disabled, show_date, open_new_tab=True):
 </html>"""
 
 
+SETTINGS_JS = """
+const statusEl = document.getElementById('status');
+document.getElementById('save-settings').addEventListener('click', async () => {
+  const exposure = document.getElementById('exposure').value;
+  const hostname = document.getElementById('hostname').value.trim();
+  const lanIp = document.getElementById('lan-ip').value.trim();
+  const showDate = document.getElementById('show-date').checked;
+  const openNewTab = document.getElementById('open-new-tab').checked;
+  statusEl.textContent = 'Sparar…';
+  try {
+    const r = await fetch('/api/settings', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ exposure, hostname, lan_ip: lanIp,
+                             show_date: showDate,
+                             open_new_tab: openNewTab }),
+    });
+    const d = await r.json();
+    statusEl.textContent = d.detail || (d.ok ? 'Sparat.' : 'Misslyckades.');
+  } catch (e) {
+    statusEl.textContent = 'Fel: ' + e.message;
+  }
+});
+"""
+
+
+def render_settings():
+    """Inställningar-sida: faktiska config-inställningar (exponering,
+    hostname, LAN-IP, visning/länkar). Teman hanteras separat på /theme.
+    Sparas via /api/settings (samma skydd som /api/theme)."""
+    _, show_date = theme_settings()
+    show_checked = " checked" if show_date else ""
+    new_tab_checked = " checked" if new_tab_setting() else ""
+    exposure = CFG["exposure"]
+    hostname = CFG.get("hostname", "")
+    lan_ip = CFG.get("lan_ip", "")
+    exp_options = "".join(
+        f'<option value="{html.escape(o)}"'
+        f'{" selected" if o == exposure else ""}>{html.escape(o)}</option>'
+        for o in VALID_EXPOSURE)
+    token_state = "satt (dold)" if TOKEN else "ej satt"
+    local_port = CFG.get("local_port", 4430)
+    state_dir = CFG.get("state_dir", "")
+    opencode_state = CFG.get("opencode_state", "")
+    registry_file = CFG.get("registry_file", "registry.json")
+    return f"""<!doctype html>
+<html lang="sv">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+{FAVICON_LINK}
+<title>Inställningar — Tailnet</title><style>{PAGE_CSS}</style>
+</head>
+<body>
+<main>
+<div class="top-row">
+<div>
+<h1>Inställningar</h1>
+<p class="sub">Panelens faktiska inställningar — sparas i config.json via /api/settings.</p>
+</div>
+<span class="topbtns"><a class="btn top" href="/">← Tillbaka till panelen</a></span>
+</div>
+<div class="theme-group">Server &amp; exponering</div>
+<div class="settings-row">
+<label for="exposure">Exponering</label>
+<select id="exposure">{exp_options}</select>
+<span class="hint">Hur externa URL:er beräknas: tailscale, local, lan eller manual.</span>
+</div>
+<div class="settings-row">
+<label for="hostname">Hostname</label>
+<input type="text" id="hostname" value="{html.escape(hostname)}" placeholder="automatiskt (serve-status)">
+<span class="hint">Tomt = härleds ur tailscale serve-status i tailscale-läget, annars localhost.</span>
+</div>
+<div class="settings-row">
+<label for="lan-ip">LAN-IP</label>
+<input type="text" id="lan-ip" value="{html.escape(lan_ip)}" placeholder="auto-detekterad">
+<span class="hint">Används av lan-backenden; tomt = auto-detekterad.</span>
+</div>
+<div class="theme-group">Visning</div>
+<label class="theme-item"><input type="checkbox" id="show-date"{show_checked}><span>Visa datum (veckodag + datum + år, uppe till höger)</span></label>
+<label class="theme-item"><input type="checkbox" id="open-new-tab"{new_tab_checked}><span>Öppna tjänstelänkar i ny flik (annars i samma flik)</span></label>
+<div class="theme-group">Teman</div>
+<p class="sub" style="margin-bottom:.4rem">Teman hanteras på <a href="/theme">Teman-sidan</a>.</p>
+<div class="theme-group">Övrig config (redigeras i config.json)</div>
+<div class="settings-info">
+local_port=<code>{html.escape(str(local_port))}</code> ·
+registry_file=<code>{html.escape(str(registry_file))}</code> ·
+state_dir=<code>{html.escape(str(state_dir))}</code> ·
+opencode_state=<code>{html.escape(str(opencode_state))}</code> ·
+token=<code>{html.escape(token_state)}</code>
+</div>
+<div class="theme-actions">
+<button class="btn" id="save-settings">Spara inställningar</button>
+</div>
+<div class="theme-status" id="status"></div>
+</main>
+<script>{SETTINGS_JS}</script>
+</body>
+</html>"""
 # cache för prober (sidan + /api/status delar 5 s)
 _probe_cache = {"ts": 0.0, "entries": None, "error": None}
 # Insamlingsspärr — se cached_entries(): förhindrar att en prob som
@@ -2474,15 +2578,18 @@ class Handler(BaseHTTPRequestHandler):
             self._json(history_summary(entries))
             return
         if self.path in ("/theme", "/settings"):
-            # Inställningssida (teman/visning) — riktig visning (sparing guarded via /api/theme)
+            # Teman respektive faktiska inställningar — riktig visning
             mode = self.view_mode()
             if mode != "real":
+                what = ("Teman" if self.path == "/theme"
+                        else "Inställningar")
                 body = render_notice(
-                    "Inställningar finns bara i riktig visning.").encode("utf-8")
-            else:
+                    f"{what} finns bara i riktig visning.").encode("utf-8")
+            elif self.path == "/theme":
                 disabled, show_date = theme_settings()
-                body = render_theme(disabled, show_date,
-                                    new_tab_setting()).encode("utf-8")
+                body = render_theme(disabled).encode("utf-8")
+            else:
+                body = render_settings().encode("utf-8")
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.send_header("Cache-Control", "no-cache")
@@ -2578,6 +2685,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._handle_order()
         if self.path == "/api/theme":
             return self._handle_theme()
+        if self.path == "/api/settings":
+            return self._handle_settings()
         if self.path != "/api/action":
             self.send_response(404)
             self.end_headers()
@@ -2709,10 +2818,10 @@ class Handler(BaseHTTPRequestHandler):
         self._json({"ok": True, "detail": "Ordning sparad."})
 
     def _handle_theme(self):
-        """Spara tema-/visningsinställningar (inaktiva teman, datumvisning,
-        länkar i ny flik) i config.json. Skyddad som /api/order: token +
-        same-origin + riktig visning. Korrupt config.json lämnas orört
-        (skrivs aldrig över med stub)."""
+        """Spara teman (inaktiva tema-id:n) i config.json. Visa/datum och
+        ny-flik hanteras av /api/settings; utelämnade fält behåller sitt
+        värde (bakåtkompatibelt). Skyddad som /api/order: token +
+        same-origin + riktig visning. Korrupt config.json lämnas orört."""
         if TOKEN and not self._authorized():
             self._json({"ok": False, "detail": "token krävs"}, code=401)
             return
@@ -2734,11 +2843,11 @@ class Handler(BaseHTTPRequestHandler):
             length = int(self.headers.get("Content-Length", "0"))
             req = json.loads(self.rfile.read(length) or b"{}")
             disabled = req.get("disabled")
-            show_date = req.get("show_date")
             if (not isinstance(disabled, list)
                     or not all(isinstance(i, str) for i in disabled)):
                 raise ValueError("disabled måste vara en lista av id:n")
-            if not isinstance(show_date, bool):
+            if ("show_date" in req
+                    and not isinstance(req["show_date"], bool)):
                 raise ValueError("show_date måste vara bool")
             if ("open_new_tab" in req
                     and not isinstance(req["open_new_tab"], bool)):
@@ -2749,6 +2858,10 @@ class Handler(BaseHTTPRequestHandler):
             return
         known = {t["id"] for t in THEMES}
         disabled = [i for i in disabled if i in known]  # filter okända id:n
+        cur_themes = (CFG.get("themes")
+                      if isinstance(CFG.get("themes"), dict) else {})
+        show_date = bool(req.get("show_date",
+                                 cur_themes.get("show_date", True)))
         open_new_tab = bool(req.get("open_new_tab",
                                     CFG.get("open_new_tab", True)))
         try:
@@ -2763,7 +2876,11 @@ class Handler(BaseHTTPRequestHandler):
                         "detail": f"config.json är korrupt: {e}"}, code=500)
             return
         try:
-            data["themes"] = {"disabled": disabled, "show_date": show_date}
+            themes = (data.get("themes")
+                      if isinstance(data.get("themes"), dict) else {})
+            themes["disabled"] = disabled
+            themes["show_date"] = show_date
+            data["themes"] = themes
             data["open_new_tab"] = open_new_tab
             tmp = CONFIG_FILE + ".tmp"
             with open(tmp, "w", encoding="utf-8") as f:
@@ -2776,8 +2893,107 @@ class Handler(BaseHTTPRequestHandler):
             return
         CFG["themes"] = {"disabled": disabled, "show_date": show_date}
         CFG["open_new_tab"] = open_new_tab
-        self._json({"ok": True, "detail": "Inställningar sparade."})
+        self._json({"ok": True, "detail": "Teman sparade."})
 
+    def _handle_settings(self):
+        """Spara faktiska panelinställningar (exponering, hostname, LAN-IP,
+        visning/länkar) i config.json. Samma skydd som /api/theme: token +
+        same-origin + riktig visning. Korrupt config lämnas orört."""
+        if TOKEN and not self._authorized():
+            self._json({"ok": False, "detail": "token krävs"}, code=401)
+            return
+        origin = self.headers.get("Origin", "")
+        allowed = {
+            f"https://{current_host()}",
+            f"http://127.0.0.1:{LOCAL_PORT}",
+            f"http://localhost:{LOCAL_PORT}",
+        }
+        if origin not in allowed:
+            self._json({"ok": False, "detail": "origin ej tillåten"}, code=403)
+            return
+        if self.view_mode() != "real":
+            self._json({"ok": False,
+                        "detail": "inställningar kan bara ändras i riktig visning"},
+                       code=403)
+            return
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+            req = json.loads(self.rfile.read(length) or b"{}")
+            if not isinstance(req, dict):
+                raise ValueError("begäran måste vara ett objekt")
+            exposure = req.get("exposure")
+            hostname = req.get("hostname")
+            lan_ip = req.get("lan_ip")
+            show_date = req.get("show_date")
+            open_new_tab = req.get("open_new_tab")
+            if exposure not in VALID_EXPOSURE:
+                raise ValueError("exposure måste vara en av: "
+                                 + ", ".join(VALID_EXPOSURE))
+            if not isinstance(hostname, str):
+                raise ValueError("hostname måste vara text")
+            hostname = hostname.strip()
+            if len(hostname) > 253 or any(c.isspace() for c in hostname):
+                raise ValueError("hostname är ogiltigt")
+            if not isinstance(lan_ip, str):
+                raise ValueError("lan_ip måste vara text")
+            lan_ip = lan_ip.strip()
+            if lan_ip:
+                import ipaddress
+                try:
+                    ipaddress.ip_address(lan_ip)
+                except ValueError:
+                    raise ValueError("lan_ip måste vara en giltig IP-adress")
+            if not isinstance(show_date, bool):
+                raise ValueError("show_date måste vara bool")
+            if not isinstance(open_new_tab, bool):
+                raise ValueError("open_new_tab måste vara bool")
+        except Exception as e:
+            self._json({"ok": False, "detail": f"felaktig begäran: {e}"},
+                       code=400)
+            return
+        try:
+            with open(CONFIG_FILE, encoding="utf-8") as f:
+                data = json.load(f)
+            if not isinstance(data, dict):
+                raise ValueError("config.json är inte ett objekt")
+        except FileNotFoundError:
+            data = {}
+        except Exception as e:
+            self._json({"ok": False,
+                        "detail": f"config.json är korrupt: {e}"}, code=500)
+            return
+        try:
+            themes = (data.get("themes")
+                      if isinstance(data.get("themes"), dict) else {})
+            if not isinstance(themes.get("disabled", []), list):
+                themes["disabled"] = []
+            themes.setdefault("disabled", [])
+            themes["show_date"] = show_date
+            data["themes"] = themes
+            data["exposure"] = exposure
+            data["hostname"] = hostname
+            data["lan_ip"] = lan_ip
+            data["open_new_tab"] = open_new_tab
+            tmp = CONFIG_FILE + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(data, f, ensure_ascii=False, indent=2)
+                f.write("\n")
+            os.replace(tmp, CONFIG_FILE)
+        except OSError as e:
+            self._json({"ok": False, "detail": f"Kunde inte skriva: {e}"},
+                       code=500)
+            return
+        CFG["exposure"] = exposure
+        CFG["hostname"] = hostname
+        CFG["lan_ip"] = lan_ip
+        CFG["open_new_tab"] = open_new_tab
+        CFG["themes"] = themes
+        _host_cache["ts"] = 0.0
+        _host_cache["host"] = ""
+        _tsip_cache["ip"] = None
+        _tsip_cache["ts"] = 0.0
+        _probe_cache["ts"] = 0.0
+        self._json({"ok": True, "detail": "Inställningar sparade."})
     def log_message(self, fmt, *args):
         sys.stderr.write("[tailnet-index] %s\n" % (fmt % args))
 
@@ -2888,17 +3104,31 @@ def run_self_test():
                       f"status {status}")
             except Exception as e:
                 check("GET / (panel + mobil-CSS + favicon)", False, str(e))
-            for path in ("/settings", "/theme"):
-                try:
-                    status, _ct, body = fetch(base + path)
-                    text = body.decode("utf-8", "replace")
-                    ok = (status == 200 and "<h1>Inställningar</h1>" in text
-                          and 'id="open-new-tab"' in text
-                          and 'id="show-date"' in text)
-                    check(f"GET {path} (inställningar)", ok,
-                          f"status {status}")
-                except Exception as e:
-                    check(f"GET {path} (inställningar)", False, str(e))
+            try:
+                status, _ct, body = fetch(base + "/settings")
+                text = body.decode("utf-8", "replace")
+                ok = (status == 200 and "<h1>Inställningar</h1>" in text
+                      and 'id="exposure"' in text
+                      and 'id="hostname"' in text
+                      and 'id="lan-ip"' in text
+                      and 'id="open-new-tab"' in text
+                      and 'id="show-date"' in text
+                      and 'id="save-settings"' in text)
+                check("GET /settings (inställningar + config-fält)", ok,
+                      f"status {status}")
+            except Exception as e:
+                check("GET /settings (inställningar + config-fält)",
+                      False, str(e))
+            try:
+                status, _ct, body = fetch(base + "/theme")
+                text = body.decode("utf-8", "replace")
+                ok = (status == 200 and "<h1>Teman</h1>" in text
+                      and 'data-theme-id="lucia"' in text
+                      and 'id="save"' in text
+                      and 'id="open-new-tab"' not in text)
+                check("GET /theme (teman)", ok, f"status {status}")
+            except Exception as e:
+                check("GET /theme (teman)", False, str(e))
             try:
                 status, ct, body = fetch(base + "/favicon.svg")
                 check("GET /favicon.svg",
@@ -2938,6 +3168,32 @@ def run_self_test():
                       f"status {status}")
             except Exception as e:
                 check("POST /api/theme (sparar config)", False, str(e))
+            try:
+                payload = json.dumps({"exposure": "local",
+                                      "hostname": "selftest.example",
+                                      "lan_ip": "",
+                                      "show_date": True,
+                                      "open_new_tab": True}).encode()
+                status, _ct, body = fetch(
+                    base + "/api/settings", data=payload,
+                    headers={"Content-Type": "application/json",
+                             "Origin": base})
+                data = json.loads(body.decode("utf-8", "replace"))
+                with open(cfg_path, encoding="utf-8") as f:
+                    saved = json.load(f)
+                _, _ct, page = fetch(base + "/settings")
+                page_text = page.decode("utf-8", "replace")
+                ok = (status == 200 and data.get("ok") is True
+                      and saved.get("hostname") == "selftest.example"
+                      and saved.get("exposure") == "local"
+                      and saved.get("open_new_tab") is True
+                      and saved.get("themes", {}).get("show_date") is True
+                      and 'value="selftest.example"' in page_text)
+                check("POST /api/settings (sparar config + syns i vyn)",
+                      ok, f"status {status}")
+            except Exception as e:
+                check("POST /api/settings (sparar config + syns i vyn)",
+                      False, str(e))
     finally:
         if proc is not None:
             proc.terminate()

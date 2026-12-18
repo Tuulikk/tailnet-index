@@ -6,7 +6,7 @@
 #      (normaldrift sedan 2026-12-18), user-unit om den finns, annars
 #      manuell process på konfigurerad port (måste ägas av dig)
 #   4) efterkontroll av live-panelen: /healthz, startsida, /settings,
-#      /theme-alias, favicon (samma innehållskrav som självtestet)
+#      /theme (teman), favicon (samma innehållskrav som självtestet)
 #
 # Flaggor:
 #   --check   kör bara kontrollerna (1–2), rör ingen tjänst
@@ -153,12 +153,17 @@ checks.append(("startsida (Inställningar + mobil-CSS + favicon)", (
     and "@media (max-width: 40rem)" in text
     and 'href="/favicon.svg"' in text
     and 'href="/favicon.ico"' in text)))
-for path in ("/settings", "/theme"):
-    status, _ct, body = get(path)
-    text = body.decode("utf-8", "replace")
-    checks.append((path + " (Inställningar)", (
-        status == 200 and "<h1>Inställningar</h1>" in text
-        and 'id="open-new-tab"' in text and 'id="show-date"' in text)))
+status, _ct, body = get("/settings")
+text = body.decode("utf-8", "replace")
+checks.append(("/settings (Inställningar + config-fält)", (
+    status == 200 and "<h1>Inställningar</h1>" in text
+    and 'id="exposure"' in text and 'id="hostname"' in text
+    and 'id="open-new-tab"' in text and 'id="show-date"' in text)))
+status, _ct, body = get("/theme")
+text = body.decode("utf-8", "replace")
+checks.append(("/theme (Teman)", (
+    status == 200 and "<h1>Teman</h1>" in text
+    and 'data-theme-id="lucia"' in text and 'id="save"' in text)))
 status, ct, body = get("/favicon.svg")
 checks.append(("/favicon.svg", (
     status == 200 and ct.startswith("image/svg+xml")
