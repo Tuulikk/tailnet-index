@@ -1,4 +1,5 @@
-# Mall för tailnet-index systemd user-unit.
+# Mall för tailnet-index systemd user-unit — AVVECKLAD i drift sedan
+# 2026-12-18: system-uniten (tailnet-index-system.service) tar över.
 # scripts/install.sh genererar den faktiskt installerade uniten
 # (~/.config/systemd/user/tailnet-index.service) med absoluta sökvägar.
 # Manuell installation: kopiera filen och redigera ExecStart till absolut

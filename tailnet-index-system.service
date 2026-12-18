@@ -1,0 +1,28 @@
+# System-unit för tailnet-index i drift (2026-12-18) — ersätter user-uniten
+# under tuulikk (mallen i tailnet-index.service). Körs direkt från repot:
+# Python-app utan byggsteg — uppdatering = git pull + omstart via
+# /etc/sudoers.d/tailnet-index-restart (samma mönster som övriga studio-
+# tjänster). Konfig/registry/teman resolverar mot skriptkatalogen
+# (PANEL_DIR i tailnet-index.py); state och loggar skrivs under
+# HOME=/var/lib/tailnet. config.json (664 tuulikk:devshare) skrivs av
+# /settings — därför SupplementaryGroups=devshare (repot är 2775
+# tuulikk:devshare, gruppen ger läs- och skrivrättighet).
+
+[Unit]
+Description=Tailnet-index — kontrollpanel för maskinens tjänster (:4430)
+After=network.target
+
+[Service]
+Type=simple
+User=tailnet
+Group=tailnet
+SupplementaryGroups=devshare
+Environment=HOME=/var/lib/tailnet
+WorkingDirectory=/var/lib/tailnet
+StateDirectory=tailnet
+ExecStart=/usr/bin/python3 /mnt/secret-stash2/Drive/dev/Gnaw-Software/tailnet-index/tailnet-index.py
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

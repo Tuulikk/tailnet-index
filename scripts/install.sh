@@ -1,4 +1,8 @@
 #!/usr/bin/env bash
+# AVVECKLAD för drift (2026-12-18): tjänsten körs som SYSTEM-unit
+# (tailnet-index-system.service → /etc/systemd/system/tailnet-index.service).
+# Detta skript installerar user-unit under $HOME — används inte i drift.
+#
 # Icke-destruktiv installation av tailnet-index:
 # - kopierar config.example.json → config.json och registry.example.json →
 #   registry.json bara om de inte redan finns

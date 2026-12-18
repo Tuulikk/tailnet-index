@@ -2,7 +2,8 @@
 # Kontrollerad uppdatering av tailnet-index — körs efter varje ändring:
 #   1) syntaxkontroll + inbyggd självtest (isolerad kandidat, ingen live-effekt)
 #   2) enhetstester (python3 -m unittest discover -s tests)
-#   3) omstart av körande instans: systemd user-unit om den finns, annars
+#   3) omstart av körande instans: systemd system-unit via sudo-grant
+#      (normaldrift sedan 2026-12-18), user-unit om den finns, annars
 #      manuell process på konfigurerad port (måste ägas av dig)
 #   4) efterkontroll av live-panelen: /healthz, startsida, /settings,
 #      /theme-alias, favicon (samma innehållskrav som självtestet)
@@ -179,6 +180,16 @@ PY
 
 echo "== Omstart =="
 if command -v systemctl >/dev/null 2>&1 && \
+   { systemctl is-active --quiet tailnet-index 2>/dev/null || \
+     systemctl is-enabled --quiet tailnet-index 2>/dev/null; }; then
+    echo "  systemd system-unit: restartar tailnet-index.service (sudo-grant) …"
+    if ! sudo -n systemctl restart tailnet-index.service; then
+        echo "FEL: omstart av system-uniten misslyckades — inget stoppat." >&2
+        echo "     Förväntas /etc/sudoers.d/tailnet-index-restart:" >&2
+        echo "     opencode ALL=(root) NOPASSWD: /usr/bin/systemctl restart tailnet-index.service" >&2
+        exit 2
+    fi
+elif command -v systemctl >/dev/null 2>&1 && \
    { systemctl --user is-active --quiet tailnet-index 2>/dev/null || \
      systemctl --user is-enabled --quiet tailnet-index 2>/dev/null; }; then
     echo "  systemd user-unit: restartar tailnet-index.service …"
