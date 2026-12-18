@@ -48,13 +48,15 @@ Roten på din domän blir ett index — inte någon enskild apps sida.
   på `example.com` och antal). Maskningen görs på servern och gäller
   sidan, inbäddad JSON och API — kopieringsknapparna kan aldrig kopiera
   något som inte renderas.
-- **Teman** — subtil stämning: säsong-ackcent + glyph (🌸 ☀️ 🍂 ❄️) och
-  särdagar (Lucia, midsommarafton/dag med flyttande fredagsregel,
-  julafton, nyårsafton, May the 4th) plus valbart svenskt datumchip
-  ("tis 15 dec 2026 - 19:54") uppe till höger. Toggla per tema, per grupp eller
-  alla på `/theme`-sidan; sparas till config.json. Teman visas bara i
-  riktig + privacy-läge — exempel-lägena förblir rent (inbillade
-  världar).
+- **Inställningar** (`/settings`, alias `/theme`) — samlad webb-UI för
+  teman (säsong-ackcent + glyph 🌸 ☀️ 🍂 ❄️ och särdagar: Lucia,
+  midsommarafton/dag med flyttande fredagsregel, julafton, nyårsafton,
+  May the 4th), valbart svenskt datumchip ("tis 15 dec 2026 - 19:54")
+  uppe till höger samt länkar i ny flik. Toggla per tema, per grupp eller
+  alla; sparas till config.json. Teman visas bara i riktig + privacy-läge
+  — exempel-lägena förblir rent (inbillade världar). Knappen heter
+  **⚙ Inställningar** (synlig även i privacy; ändringar kräver riktig
+  visning).
 - **Webbläsarikon** — `favicon.svg`/`favicon.ico` (svans till vänster +
   fyra punktnoder till höger), serveras på `/favicon.svg` och
   `/favicon.ico` och länkas i alla HTML-vyer (även login/notice).
@@ -98,11 +100,13 @@ en angiven syster lever (t.ex. "bara prod eller test samtidigt").
 
 ![Exempel 2-läget — allt innehåll är påhittat](docs/screenshots/02-panel-example.png)
 
-**Teman.** 🎨-knappen öppnar `/theme`: toggla årstider (vår 🌸, sommar ☀️,
-höst 🍂, vinter ❄️) och särdagar (Lucia, midsommarafton/dag med
-flyttande fredagsregel, julafton, nyårsafton, May the 4th) plus svenskt
-datumchip uppe till höger. Sparas till config.json. Teman visas bara i
-riktig + privacy-läge — exempel-lägena förblir rent.
+**Inställningar.** ⚙-knappen (eller länken i sidfoten) öppnar `/settings`
+(alias `/theme`): teman — årstider (vår 🌸, sommar ☀️, höst 🍂,
+vinter ❄️) och särdagar (Lucia, midsommarafton/dag med flyttande
+fredagsregel, julafton, nyårsafton, May the 4th) — samt visning:
+svenskt datumchip uppe till höger och "Öppna tjänstelänkar i ny flik".
+Sparas till config.json. Teman visas bara i riktig + privacy-läge —
+exempel-lägena förblir rent.
 
 **Verktygsrad.** ⧉ Kopiera lista (som text), 📊 Historik (7 dagars
 tillgänglighet + händelser med källmärkning), ⇅ Ordning (dra upp/ner,
@@ -227,8 +231,8 @@ Alla nycklar är valfria (defaults tillämpas).
 | `lan_ip` | `""` | LAN-IP för `lan`-backenden; tomt = auto-detekterad |
 | `token` | `""` | valfri token — se säkerhetsmodell |
 | `registry_file` | `registry.json` | sökväg till registret; relativ = bredvid panelen |
-| `themes` | `{"disabled": [], "show_date": true}` | tema-inställningar — skrivs via `/theme`-sidan, inte för hand |
-| `open_new_tab` | `true` | öppna tjänstelänkar i ny flik — ställs in (och skrivs) via `/theme`-sidan |
+| `themes` | `{"disabled": [], "show_date": true}` | tema-inställningar — skrivs via `/settings`-sidan (alias `/theme`), inte för hand |
+| `open_new_tab` | `true` | öppna tjänstelänkar i ny flik — ställs in (och skrivs) via `/settings`-sidan |
 
 Avancerat: `TAILNET_INDEX_CONFIG` och `TAILNET_INDEX_REGISTRY`
 överrider sökvägarna (används av testerna).

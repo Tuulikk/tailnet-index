@@ -511,7 +511,8 @@ class TestThemeHTTP(Base):
         mod, port = self.boot()
         code, body = self.get(port, "/")
         self.assertEqual(code, 200)
-        self.assertIn('href="/theme"', body)
+        self.assertIn('href="/settings"', body)
+        self.assertIn('⚙ Inställningar', body)
         self.assertIn('class="date-chip"', body)   # show_date default true
         self.assertIn('class="theme-meta"', body)
         # Datumen är eget item uppe till höger i top-row (sist i raden);
@@ -533,7 +534,20 @@ class TestThemeHTTP(Base):
         code, body = self.get(port, "/", cookie="mode=privacy")
         self.assertEqual(code, 200)
         self.assertIn("--theme-accent", self.body_tag(body))
-        self.assertNotIn('href="/theme"', body)  # inställningsknapp är real-only
+        self.assertIn('href="/settings"', body)  # synlig även i privacy — kräver riktig visning
+        self.assertNotIn('id="hist-btn"', body)
+
+    def test_settings_page_alias_and_home_button(self):
+        mod, port = self.boot()
+        for path in ("/settings", "/theme"):
+            code, body = self.get(port, path)
+            self.assertEqual(code, 200)
+            self.assertIn("<h1>Inställningar</h1>", body)
+            self.assertIn('id="open-new-tab"', body)
+        _, home = self.get(port, "/")
+        self.assertIn('href="/settings"', home)
+        self.assertIn("⚙ Inställningar", home)
+        self.assertNotIn("🎨 Teman", home)
 
     def test_post_theme_requires_origin(self):
         mod, port = self.boot()
@@ -807,7 +821,7 @@ class TestFavicon(Base):
 
     def test_every_html_view_links_the_favicon(self):
         mod, port = self.boot(exposure="local")
-        for path in ("/", "/setup", "/theme", "/login"):
+        for path in ("/", "/setup", "/settings", "/theme", "/login"):
             code, body = self.get(port, path)
             self.assertEqual(code, 200)
             self.assertIn('/favicon.ico', body)

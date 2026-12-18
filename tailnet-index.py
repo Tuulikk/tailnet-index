@@ -1923,7 +1923,8 @@ def render(entries, serve_error=None, mode="real"):
     footer_html = {
         "real": f'tailnet-index · portlistan läses live från '
                 f'<code>tailscale serve status</code> · status probas mot '
-                f'varje tjänst · <a href="/setup">setup &amp; diagnos</a> · {stamp}',
+                f'varje tjänst · <a href="/setup">setup &amp; diagnos</a> · '
+                f'<a href="/settings">inställningar</a> · {stamp}',
         "privacy": f"tailnet-index · listan är live, statusen uppdateras "
                    f"automatiskt · {stamp}",
         "example1": f"tailnet-index · exempelvisning — namnen är påhittade · {stamp}",
@@ -1967,8 +1968,13 @@ def render(entries, serve_error=None, mode="real"):
         if meta_parts:
             theme_meta_html = '<span class="theme-meta">' + "".join(meta_parts) + "</span>"
         if mode == "real":
-            theme_btn = ('<a class="btn top" href="/theme" '
-                         'title="Temainställningar — årstider och särdagar">🎨 Teman</a>')
+            theme_btn = ('<a class="btn top" href="/settings" '
+                         'title="Inställningar — teman, datumvisning, '
+                         'länkar i ny flik">⚙ Inställningar</a>')
+        elif mode == "privacy":
+            theme_btn = ('<a class="btn top" href="/settings" '
+                         'title="Inställningar (kräver riktig visning)">'
+                         '⚙ Inställningar</a>')
     body_style = f' style="--theme-accent:{theme_accent}"' if theme_accent else ""
     entries_json = json.dumps(
         {e["id"]: e for e in entries}, ensure_ascii=False, default=str
@@ -2211,17 +2217,18 @@ def render_theme(disabled, show_date, open_new_tab=True):
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 {FAVICON_LINK}
-<title>Teman — Tailnet</title><style>{PAGE_CSS}</style>
+<title>Inställningar — Tailnet</title><style>{PAGE_CSS}</style>
 </head>
 <body{body_style}>
 <main>
 <div class="top-row">
 <div>
-<h1>Teman</h1>
-<p class="sub">Säsongvariation och särdagar — subtil stämning. Toggla per tema, per grupp eller alla. Sparas till config.json.</p>
+<h1>Inställningar</h1>
+<p class="sub">Teman, datumvisning och länkar i ny flik — ändras här och sparas i config.json.</p>
 </div>
 <span class="topbtns"><a class="btn top" href="/">← Tillbaka till panelen</a></span>
 </div>
+<div class="theme-group">Teman</div>
 {''.join(groups_html)}
 <div class="theme-group">Visning</div>
 <label class="theme-item"><input type="checkbox" id="show-date"{show_checked}><span>Visa datum (veckodag + datum + år, uppe till höger)</span></label>
@@ -2466,12 +2473,12 @@ class Handler(BaseHTTPRequestHandler):
             entries, _ = cached_entries()
             self._json(history_summary(entries))
             return
-        if self.path == "/theme":
-            # Tema-sida:inställningssida — riktig visning (sparing guarded via /api/theme)
+        if self.path in ("/theme", "/settings"):
+            # Inställningssida (teman/visning) — riktig visning (sparing guarded via /api/theme)
             mode = self.view_mode()
             if mode != "real":
                 body = render_notice(
-                    "Tema-sidan finns bara i riktig visning.").encode("utf-8")
+                    "Inställningar finns bara i riktig visning.").encode("utf-8")
             else:
                 disabled, show_date = theme_settings()
                 body = render_theme(disabled, show_date,
@@ -2720,7 +2727,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         if self.view_mode() != "real":
             self._json({"ok": False,
-                        "detail": "teman kan bara ändras i riktig visning"},
+                        "detail": "inställningar kan bara ändras i riktig visning"},
                        code=403)
             return
         try:
