@@ -651,8 +651,10 @@ class TestThemeHTTP(Base):
         code, page = self.get(port, "/settings/header")
         self.assertEqual(code, 200)
         self.assertIn("<h1>Sidhuvud</h1>", page)
-        for fid in ("header-name", "header-mode", "save-settings"):
+        for fid in ("header-name", "header-mode", "header-keep-prefix",
+                    "save-settings"):
             self.assertIn(f'id="{fid}"', page)
+        self.assertIn('id="header-keep-prefix" checked', page)
         code, data = post(
             f"{origin}/api/settings", origin=origin,
             payload={"header_name": "Hemma <3", "header_mode": "name"})
@@ -661,8 +663,8 @@ class TestThemeHTTP(Base):
         _, home = self.get(port, "/")
         title = re.search(r"<title>(.*?)</title>", home).group(1)
         h1 = re.search(r"<h1>(.*?)</h1>", home).group(1)
-        self.assertIn("Hemma &lt;3", title)
-        self.assertIn("Hemma &lt;3", h1)
+        self.assertIn("Tailnet - Hemma &lt;3", title)
+        self.assertIn("Tailnet - Hemma &lt;3", h1)
         self.assertNotIn(HOSTNAME, h1)
         self.assertIn('id="title-edit"', home)
         # privacy visar namnet men inte redigera-knappen eller hostname
@@ -670,6 +672,16 @@ class TestThemeHTTP(Base):
         self.assertIn("Hemma &lt;3", priv)
         self.assertNotIn('id="title-edit"', priv)
         self.assertNotIn(HOSTNAME, priv)
+        # kryssruta av: bara eget namn kvar
+        code, data = post(
+            f"{origin}/api/settings", origin=origin,
+            payload={"header_keep_prefix": False})
+        self.assertEqual(code, 200)
+        _, home = self.get(port, "/")
+        title = re.search(r"<title>(.*?)</title>", home).group(1)
+        self.assertEqual(title, "Hemma &lt;3")
+        _, page = self.get(port, "/settings/header")
+        self.assertNotIn('id="header-keep-prefix" checked', page)
         # ogiltiga värden avvisas
         cod, dat = post(f"{origin}/api/settings", origin=origin,
                         payload={"header_mode": "finns-inte"})
@@ -681,6 +693,10 @@ class TestThemeHTTP(Base):
         self.assertFalse(dat["ok"])
         cod, dat = post(f"{origin}/api/settings", origin=origin,
                         payload={"header_name": "rad\nbyte"})
+        self.assertEqual(cod, 400)
+        self.assertFalse(dat["ok"])
+        cod, dat = post(f"{origin}/api/settings", origin=origin,
+                        payload={"header_keep_prefix": "ja"})
         self.assertEqual(cod, 400)
         self.assertFalse(dat["ok"])
 

@@ -50,8 +50,9 @@ The root of your domain becomes an index — not some single app's page.
   applies to the page, embedded JSON and API — the copy buttons can never
   copy anything that is not rendered.
 - **Settings** (`/settings`) — hub gathering the subpages:
-  **Teman** (`/theme`), **Sidhuvud** (`/settings/header`; custom name/
-  future display modes — machine hostname/URL never appears in the header),
+  **Teman** (`/theme`), **Sidhuvud** (`/settings/header`; custom name after
+  "Tailnet -" with a checkbox to keep the prefix or not, future display
+  modes — machine hostname/URL never appears in the header),
   **Visning & länkar** (`/settings/display`), **Server & exponering**
   (`/settings/server`; also `local_port`), **Säkerhet**
   (`/settings/security`; token), **Filer & avancerat**
@@ -269,6 +270,7 @@ All keys are optional (defaults apply).
 | `open_new_tab` | `true` | open service links in a new tab — set (and written) via `/settings/display` |
 | `header_name` | `""` | custom name in header/tab (empty = Tailnet) — `/settings/header` or the ✎ button |
 | `header_mode` | `name` | header display mode; provider hook for future modes (e.g. quote/help) |
+| `header_keep_prefix` | `true` | show `Tailnet - Name` (true) or just `Name` (false) |
 
 The web UI changes `exposure`, `hostname`, `lan_ip`, `local_port`,
 `token`, `registry_file`, `state_dir`, `opencode_state`,

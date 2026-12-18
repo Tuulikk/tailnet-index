@@ -1436,6 +1436,7 @@ function headerEditor() {
       <input type="text" id="header-name" maxlength="60" value="${esc(HEADER.name)}" placeholder="Tailnet"></div>
     <div class="settings-row"><label for="header-mode">Visningsläge</label>
       <select id="header-mode">${modes}</select></div>
+    <label class="theme-item"><input type="checkbox" id="header-keep-prefix"${HEADER.keep_prefix ? ' checked' : ''}><span>Behåll "Tailnet -" före namnet</span></label>
     <div class="actions"><button class="abtn" id="header-save">Spara</button></div>
     <div class="msg" id="header-msg"></div>
   `);
@@ -1445,12 +1446,14 @@ function headerEditor() {
     const msg = panel.querySelector('#header-msg');
     const name = panel.querySelector('#header-name').value.trim();
     const mode = panel.querySelector('#header-mode').value;
+    const keepPrefix = panel.querySelector('#header-keep-prefix').checked;
     save.disabled = true; msg.className = 'msg'; msg.textContent = 'Sparar…';
     try {
       const r = await fetch('/api/settings', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ header_name: name, header_mode: mode }),
+        body: JSON.stringify({ header_name: name, header_mode: mode,
+                               header_keep_prefix: keepPrefix }),
       });
       const d = await r.json();
       msg.textContent = d.detail || (d.ok ? 'Sparat.' : 'Misslyckades.');
@@ -1856,7 +1859,7 @@ def new_tab_setting():
 
 
 HEADER_PROVIDERS = {
-    "name": ("Eget namn / standard", lambda: CFG.get("header_name") or "Tailnet"),
+    "name": ("Eget namn / standard", lambda: _header_name_value()),
 }
 
 
@@ -1872,6 +1875,19 @@ def header_name_setting():
     return name.strip()[:60]
 
 
+def header_keep_prefix_setting():
+    return bool(CFG.get("header_keep_prefix", True))
+
+
+def _header_name_value():
+    name = header_name_setting()
+    if not name:
+        return "Tailnet"
+    if header_keep_prefix_setting():
+        return f"Tailnet - {name}"
+    return name
+
+
 def header_label():
     """Rubrik till sidhuvudet/tab-titeln. Provider-krok för framtiden:
     lägg till nya lägen i HEADER_PROVIDERS (t.ex. quote/help) och välj
@@ -1881,7 +1897,7 @@ def header_label():
         value = str(HEADER_PROVIDERS[mode][1]() or "").strip()
     except Exception:
         value = ""
-    return value[:60] or "Tailnet"
+    return value[:80] or "Tailnet"
 
 
 def collect_system_info():
@@ -2121,6 +2137,7 @@ def render(entries, serve_error=None, mode="real"):
     header_json = json.dumps({
         "name": header_name_setting(),
         "mode": header_mode_setting(),
+        "keep_prefix": header_keep_prefix_setting(),
         "modes": [[k, v[0]] for k, v in HEADER_PROVIDERS.items()],
     }, ensure_ascii=False)
     footer_html = {
@@ -2776,13 +2793,15 @@ const statusEl = document.getElementById('status');
 document.getElementById('save-settings').addEventListener('click', async () => {
   const headerName = document.getElementById('header-name').value.trim();
   const headerMode = document.getElementById('header-mode').value;
+  const keepPrefix = document.getElementById('header-keep-prefix').checked;
   statusEl.textContent = 'Sparar…';
   try {
     const r = await fetch('/api/settings', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ header_name: headerName,
-                             header_mode: headerMode }),
+                             header_mode: headerMode,
+                             header_keep_prefix: keepPrefix }),
     });
     const d = await r.json();
     statusEl.textContent = d.detail || (d.ok ? 'Sparat.' : 'Misslyckades.');
@@ -2795,6 +2814,7 @@ def render_settings_header():
     """Inställningar → Sidhuvud: eget namn + framtida visningslägen."""
     name = header_name_setting()
     mode = header_mode_setting()
+    keep_checked = " checked" if header_keep_prefix_setting() else ""
     opts = "".join(
         f'<option value="{html.escape(k)}"'
         f'{" selected" if k == mode else ""}>{html.escape(v[0])}</option>'
@@ -2812,7 +2832,7 @@ def render_settings_header():
 <div class="top-row">
 <div>
 <h1>Sidhuvud</h1>
-<p class="sub">Rubriken och flikens titel — standard är Tailnet. Maskinens hostname/Tailscale-URL visas aldrig här (se Systeminfo).</p>
+<p class="sub">Rubriken och flikens titel — standard är Tailnet. Eget namn visas som "Tailnet - Namn" (eller bara Namn om kryssrutan stängs av). Maskinens hostname/Tailscale-URL visas aldrig här (se Systeminfo).</p>
 </div>
 <span class="topbtns"><a class="btn top" href="/settings">← Inställningar</a><a class="btn top" href="/">← Panelen</a></span>
 </div>
@@ -2826,6 +2846,7 @@ def render_settings_header():
 <select id="header-mode">{opts}</select>
 <span class="hint">Framtida lägen (t.ex. dagens ordspråk/hjälptext) kopplas in som providers; bara tillgängliga val listas.</span>
 </div>
+<label class="theme-item"><input type="checkbox" id="header-keep-prefix"{keep_checked}><span>Behåll "Tailnet -" före namnet (av = visa bara eget namn)</span></label>
 <div class="theme-actions">
 <button class="btn" id="save-settings">Spara</button>
 </div>
@@ -3495,7 +3516,8 @@ class Handler(BaseHTTPRequestHandler):
             allowed = {"exposure", "hostname", "lan_ip", "local_port",
                        "show_date", "open_new_tab", "registry_file",
                        "state_dir", "opencode_state", "token",
-                       "header_name", "header_mode"}
+                       "header_name", "header_mode",
+                       "header_keep_prefix"}
             if not req or not any(k in allowed for k in req):
                 raise ValueError("inga inställningar att spara")
             updates = {}
@@ -3582,6 +3604,11 @@ class Handler(BaseHTTPRequestHandler):
                     raise ValueError("header_mode måste vara en av: "
                                      + ", ".join(HEADER_PROVIDERS))
                 updates["header_mode"] = hm
+            if "header_keep_prefix" in req:
+                hk = req["header_keep_prefix"]
+                if not isinstance(hk, bool):
+                    raise ValueError("header_keep_prefix måste vara bool")
+                updates["header_keep_prefix"] = hk
         except Exception as e:
             self._json({"ok": False, "detail": f"felaktig begäran: {e}"},
                        code=400)
@@ -3609,7 +3636,7 @@ class Handler(BaseHTTPRequestHandler):
             for key in ("exposure", "hostname", "lan_ip", "open_new_tab",
                         "local_port", "registry_file", "state_dir",
                         "opencode_state", "token", "header_name",
-                        "header_mode"):
+                        "header_mode", "header_keep_prefix"):
                 if key in updates:
                     data[key] = updates[key]
             tmp = CONFIG_FILE + ".tmp"
@@ -3659,6 +3686,8 @@ class Handler(BaseHTTPRequestHandler):
             CFG["header_name"] = updates["header_name"]
         if "header_mode" in updates:
             CFG["header_mode"] = updates["header_mode"]
+        if "header_keep_prefix" in updates:
+            CFG["header_keep_prefix"] = updates["header_keep_prefix"]
         _host_cache["ts"] = 0.0
         _host_cache["host"] = ""
         _tsip_cache["ip"] = None
@@ -3956,9 +3985,19 @@ def run_self_test():
                 data = json.loads(body.decode("utf-8", "replace"))
                 _, _ct, home = fetch(base + "/")
                 ok = (status == 200 and data.get("ok") is True
-                      and b"<title>Selftest-rubrik</title>" in home
+                      and b"<title>Tailnet - Selftest-rubrik</title>" in home
                       and b"id=\"title-edit\"" in home)
                 check("POST /api/settings (sidhuvud + titelknapp)", ok,
+                      f"status {status}")
+                payload = json.dumps({"header_keep_prefix": False}).encode()
+                status, _ct, body = fetch(
+                    base + "/api/settings", data=payload,
+                    headers={"Content-Type": "application/json",
+                             "Origin": base})
+                _, _ct, home = fetch(base + "/")
+                ok = (status == 200
+                      and b"<title>Selftest-rubrik</title>" in home)
+                check("header_keep_prefix=false visar bara eget namn", ok,
                       f"status {status}")
             except Exception as e:
                 check("POST /api/settings (sidhuvud + titelknapp)",

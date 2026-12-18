@@ -10,5 +10,6 @@
   "registry_file": "registry.json",
   "open_new_tab": true,
   "header_name": "",
-  "header_mode": "name"
+  "header_mode": "name",
+  "header_keep_prefix": true
 }

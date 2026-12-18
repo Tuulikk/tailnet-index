@@ -269,11 +269,13 @@ Alla nycklar är valfria (defaults tillämpas).
 | `open_new_tab` | `true` | öppna tjänstelänkar i ny flik — ställs in (och skrivs) via `/settings/display` |
 | `header_name` | `""` | eget namn i sidhuvud/flik (tomt = Tailnet) — `/settings/header` eller ✎-knappen |
 | `header_mode` | `name` | visningsläge för sidhuvudet; provider-krok för framtida lägen (t.ex. ordspråk/hjälptext) |
+| `header_keep_prefix` | `true` | visa `Tailnet - Namn` (true) eller bara `Namn` (false) |
 
 Webb-UI:t ändrar `exposure`, `hostname`, `lan_ip`, `local_port`,
 `token`, `registry_file`, `state_dir`, `opencode_state`,
-`themes.show_date`, `open_new_tab`, `header_name` och `header_mode`
-via `/settings`-undersidorna samt teman via `/theme`. `local_port` gäller
+`themes.show_date`, `open_new_tab`, `header_name`, `header_mode` och
+`header_keep_prefix` via `/settings`-undersidorna samt teman via `/theme`.
+`local_port` gäller
 först efter omstart av panelen. Maskinens hostname/Tailscale-URL visas i
 sidhuvudet aldrig — bara på `/settings/system`.
 
