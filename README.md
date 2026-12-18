@@ -49,13 +49,17 @@ Roten på din domän blir ett index — inte någon enskild apps sida.
   sidan, inbäddad JSON och API — kopieringsknapparna kan aldrig kopiera
   något som inte renderas.
 - **Inställningar** (`/settings`) — hubb som samlar undersidorna:
-  **Teman** (`/theme`), **Visning & länkar** (`/settings/display`),
-  **Server & exponering** (`/settings/server`; även `local_port`),
-  **Säkerhet** (`/settings/security`; token) och **Filer & avancerat**
-  (`/settings/advanced`; `registry_file`, `state_dir`, `opencode_state`),
-  plus hjälp (`/setup`) och en övrig config-ruta för eventuella okända
-  nycklar i `config.json`. Knappen heter **⚙ Inställningar** (synlig även
-  i privacy; ändringar kräver riktig visning).
+  **Teman** (`/theme`), **Sidhuvud** (`/settings/header`; eget namn/
+  framtida visningslägen — maskinens hostname/URL visas aldrig i rubriken),
+  **Visning & länkar** (`/settings/display`), **Server & exponering**
+  (`/settings/server`; även `local_port`), **Säkerhet**
+  (`/settings/security`; token), **Filer & avancerat**
+  (`/settings/advanced`; `registry_file`, `state_dir`, `opencode_state`)
+  och **Systeminfo** (`/settings/system`; OS/hårdvara/hostname/Tailscale-URL
+  bakom egen sida, med privacy-växlare på sidan och maskering av känsliga
+  värden), plus hjälp (`/setup`) och en övrig config-ruta för okända nycklar
+  i `config.json`. Knappen heter **⚙ Inställningar** (synlig även i
+  privacy; ändringar kräver riktig visning).
 - **Teman** (`/theme`) — subtil stämning: säsong-ackcent + glyph
   (🌸 ☀️ 🍂 ❄️) och särdagar (Lucia, midsommarafton/dag med flyttande
   fredagsregel, julafton, nyårsafton, May the 4th). Toggla per tema, per
@@ -105,12 +109,15 @@ en angiven syster lever (t.ex. "bara prod eller test samtidigt").
 ![Exempel 2-läget — allt innehåll är påhittat](docs/screenshots/02-panel-example.png)
 
 **Inställningar.** ⚙-knappen (eller länken i sidfoten) öppnar
-`/settings` — en hubb med korten **Teman** (`/theme`), **Visning & länkar**
+`/settings` — en hubb med korten **Teman** (`/theme`), **Sidhuvud**
+(`/settings/header`: eget namn + framtida visningslägen), **Visning & länkar**
 (`/settings/display`: datumchip + ny flik), **Server & exponering**
 (`/settings/server`: exponering, hostname, LAN-IP, local_port), **Säkerhet**
-(`/settings/security`: token) och **Filer & avancerat**
-(`/settings/advanced`: registry_file, state_dir, opencode_state), plus
-`/setup`. Formulären sparas via `/api/settings` (partiella uppdateringar).
+(`/settings/security`: token), **Filer & avancerat**
+(`/settings/advanced`: registry_file, state_dir, opencode_state) och
+**Systeminfo** (`/settings/system`: OS/hårdvara/hostname/Tailscale-URL —
+bara här, inte i sidhuvudet), plus `/setup`. Formulären sparas via
+`/api/settings` (partiella uppdateringar).
 
 **Verktygsrad.** ⧉ Kopiera lista (som text), 📊 Historik (7 dagars
 tillgänglighet + händelser med källmärkning), ⇅ Ordning (dra upp/ner,
@@ -177,8 +184,9 @@ självtestet (`python3 tailnet-index.py --self-test`) startar en isolerad
 kandidat på egen port med temp-config/state och övar `/healthz`,
 startsidan (inkl. mobil-CSS och favicon-länkar), `/settings` (hubb),
 `/settings/display`, `/settings/server`, `/settings/security`,
-`/settings/advanced`, `/theme` (teman), `/favicon.svg`/`.ico` samt
-`/api/settings`- och `/api/theme`-sparningen.
+`/settings/advanced`, `/settings/header`, `/settings/system`,
+`/theme` (teman), `/favicon.svg`/`.ico` samt `/api/settings`- och
+`/api/theme`-sparningen.
 Därefter körs enhetstesterna. Först om allt är grönt startas tjänsten om
 (systemd-unit om den finns, annars manuell process på konfigurerad port —
 måste ägas av dig; annars avbryts allt utan att stoppa något) och
@@ -259,11 +267,15 @@ Alla nycklar är valfria (defaults tillämpas).
 | `registry_file` | `registry.json` | sökväg till registret; relativ = bredvid panelen |
 | `themes` | `{"disabled": [], "show_date": true}` | tema-inställningar — skrivs via `/theme`-sidan, inte för hand |
 | `open_new_tab` | `true` | öppna tjänstelänkar i ny flik — ställs in (och skrivs) via `/settings/display` |
+| `header_name` | `""` | eget namn i sidhuvud/flik (tomt = Tailnet) — `/settings/header` eller ✎-knappen |
+| `header_mode` | `name` | visningsläge för sidhuvudet; provider-krok för framtida lägen (t.ex. ordspråk/hjälptext) |
 
 Webb-UI:t ändrar `exposure`, `hostname`, `lan_ip`, `local_port`,
 `token`, `registry_file`, `state_dir`, `opencode_state`,
-`themes.show_date` och `open_new_tab` via `/settings`-undersidorna samt
-teman via `/theme`. `local_port` gäller först efter omstart av panelen.
+`themes.show_date`, `open_new_tab`, `header_name` och `header_mode`
+via `/settings`-undersidorna samt teman via `/theme`. `local_port` gäller
+först efter omstart av panelen. Maskinens hostname/Tailscale-URL visas i
+sidhuvudet aldrig — bara på `/settings/system`.
 
 Avancerat: `TAILNET_INDEX_CONFIG` och `TAILNET_INDEX_REGISTRY`
 överrider sökvägarna (används av testerna).

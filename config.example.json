@@ -8,5 +8,7 @@
   "lan_ip": "",
   "token": "",
   "registry_file": "registry.json",
-  "open_new_tab": true
+  "open_new_tab": true,
+  "header_name": "",
+  "header_mode": "name"
 }

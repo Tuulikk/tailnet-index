@@ -160,7 +160,9 @@ checks.append(("/settings (hubb)", (
     and 'href="/theme"' in text and 'href="/settings/display"' in text
     and 'href="/settings/server"' in text
     and 'href="/settings/security"' in text
-    and 'href="/settings/advanced"' in text and "config.json" in text)))
+    and 'href="/settings/advanced"' in text
+    and 'href="/settings/header"' in text
+    and 'href="/settings/system"' in text and "config.json" in text)))
 status, _ct, body = get("/settings/display")
 text = body.decode("utf-8", "replace")
 checks.append(("/settings/display (Visning & länkar)", (
@@ -183,6 +185,17 @@ checks.append(("/settings/advanced (Filer & avancerat)", (
     status == 200 and "Filer &amp; avancerat" in text
     and 'id="registry-file"' in text and 'id="state-dir"' in text
     and 'id="opencode-state"' in text)))
+status, _ct, body = get("/settings/header")
+text = body.decode("utf-8", "replace")
+checks.append(("/settings/header (Sidhuvud)", (
+    status == 200 and "<h1>Sidhuvud</h1>" in text
+    and 'id="header-name"' in text and 'id="header-mode"' in text)))
+status, _ct, body = get("/settings/system")
+text = body.decode("utf-8", "replace")
+checks.append(("/settings/system (Systeminfo)", (
+    status == 200 and "<h1>Systeminfo</h1>" in text
+    and "Identitet" in text and "Hårdvara" in text
+    and "/mode/privacy?next=/settings/system" in text)))
 status, _ct, body = get("/theme")
 text = body.decode("utf-8", "replace")
 checks.append(("/theme (Teman)", (

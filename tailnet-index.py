@@ -1239,6 +1239,19 @@ main { max-width: 44rem; margin: 3rem auto; padding: 0 1rem; }
   margin-top: 0.15rem; }
 .settings-card-arrow { color: #737a90; font-size: 1rem; flex: none;
   padding-top: 0.05rem; }
+.title-btn { width: 22px; height: 22px; border-radius: 50%;
+  border: 1px solid #3a4056; background: #1c1f29; color: #9aa0b2;
+  font-size: 0.78rem; cursor: pointer; padding: 0; margin-left: 0.5rem;
+  display: inline-flex; align-items: center; justify-content: center;
+  vertical-align: middle; }
+.title-btn:hover { background: #2e3345; color: #fff; }
+.sysinfo { border-collapse: collapse; width: 100%; }
+.sysinfo td { padding: 0.35rem 0.5rem 0.35rem 0;
+  border-bottom: 1px solid #202535; vertical-align: top; font-size: 0.86rem; }
+.sysinfo tr:last-child td { border-bottom: none; }
+.sysinfo td.k { color: #8b90a3; white-space: nowrap; width: 11rem; }
+.sysinfo td.v { color: #d5d8e2; word-break: break-word; }
+.sysinfo td.v.masked { color: #737a90; font-style: italic; }
 .theme-status { margin-top: 0.6rem; font-size: 0.85rem; color: #8b90a3;
                 min-height: 1.2em; }
 .btn.top { width: auto; height: 30px; padding: 0 0.75rem; font-size: 0.82rem;
@@ -1296,6 +1309,11 @@ footer { margin-top: 2rem; color: #737a90; font-size: 0.75rem; }
   .name-row { flex-wrap: wrap; }
   .state { flex-wrap: wrap; row-gap: 0.25rem; }
   .state-links { flex-wrap: wrap; }
+  .sysinfo tr { display: block; border-bottom: 1px solid #202535;
+                padding: 0.25rem 0; }
+  .sysinfo tr:last-child { border-bottom: none; }
+  .sysinfo td { display: block; width: auto; padding: 0.1rem 0; }
+  .sysinfo td.k { white-space: normal; border-bottom: none; }
 }
 @media (min-width: 56rem) {
   main { max-width: 74rem; }
@@ -1365,6 +1383,7 @@ PAGE_JS = """
 const ENTRIES = __ENTRIES__;
 const CURRENT_MODE = __MODE__;
 const OPEN_NEW_TAB = __NEW_TAB__;
+const HEADER = __HEADER__;
 const overlay = document.getElementById('overlay');
 const panel = document.getElementById('panel');
 let currentId = null;
@@ -1405,6 +1424,43 @@ function modeMenu() {
     b.addEventListener('click', closePanel));
 }
 document.getElementById('mode-btn').addEventListener('click', modeMenu);
+
+function headerEditor() {
+  const modes = HEADER.modes.map(([id, label]) =>
+    `<option value="${esc(id)}"${id === HEADER.mode ? ' selected' : ''}>${esc(label)}</option>`).join('');
+  openPanel(`
+    <button class="close abtn" data-close>Stäng</button>
+    <h2>Sidhuvud</h2>
+    <p style="color:#9aa0b2;font-size:.9rem">Namn i rubriken och fliken — maskinens hostname visas aldrig här.</p>
+    <div class="settings-row"><label for="header-name">Eget namn</label>
+      <input type="text" id="header-name" maxlength="60" value="${esc(HEADER.name)}" placeholder="Tailnet"></div>
+    <div class="settings-row"><label for="header-mode">Visningsläge</label>
+      <select id="header-mode">${modes}</select></div>
+    <div class="actions"><button class="abtn" id="header-save">Spara</button></div>
+    <div class="msg" id="header-msg"></div>
+  `);
+  panel.querySelectorAll('[data-close]').forEach(b => b.addEventListener('click', closePanel));
+  const save = panel.querySelector('#header-save');
+  save.addEventListener('click', async () => {
+    const msg = panel.querySelector('#header-msg');
+    const name = panel.querySelector('#header-name').value.trim();
+    const mode = panel.querySelector('#header-mode').value;
+    save.disabled = true; msg.className = 'msg'; msg.textContent = 'Sparar…';
+    try {
+      const r = await fetch('/api/settings', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ header_name: name, header_mode: mode }),
+      });
+      const d = await r.json();
+      msg.textContent = d.detail || (d.ok ? 'Sparat.' : 'Misslyckades.');
+      if (d.ok) setTimeout(() => { location.reload(); }, 500);
+    } catch (e) { msg.textContent = 'Fel: ' + e.message; msg.className = 'msg err'; }
+    save.disabled = false;
+  });
+}
+const titleEdit = document.getElementById('title-edit');
+if (titleEdit) titleEdit.addEventListener('click', headerEditor);
 
 /* ---- kopiering: läser ENDAST från ENTRIES. I privacy- och
    exempel-lägena är ENTRIES maskad/fiktiv av servern — kopiering kan
@@ -1799,6 +1855,115 @@ def new_tab_setting():
     return bool(CFG.get("open_new_tab", True))
 
 
+HEADER_PROVIDERS = {
+    "name": ("Eget namn / standard", lambda: CFG.get("header_name") or "Tailnet"),
+}
+
+
+def header_mode_setting():
+    mode = CFG.get("header_mode", "name")
+    return mode if mode in HEADER_PROVIDERS else "name"
+
+
+def header_name_setting():
+    name = CFG.get("header_name", "")
+    if not isinstance(name, str):
+        return ""
+    return name.strip()[:60]
+
+
+def header_label():
+    """Rubrik till sidhuvudet/tab-titeln. Provider-krok för framtiden:
+    lägg till nya lägen i HEADER_PROVIDERS (t.ex. quote/help) och välj
+    dem via header_mode — standard är alltid 'Tailnet'."""
+    mode = header_mode_setting()
+    try:
+        value = str(HEADER_PROVIDERS[mode][1]() or "").strip()
+    except Exception:
+        value = ""
+    return value[:60] or "Tailnet"
+
+
+def collect_system_info():
+    """(sektion, etikett, värde, känslig) för Systeminfo-sidan. Läses bara
+    när sidan öppnas; känsliga värden maskas i privacy-läge."""
+    import platform
+    rows = []
+
+    def add(section, label, value, sensitive=True):
+        rows.append((section, label, str(value), bool(sensitive)))
+
+    def safe(fn, fallback="okänt"):
+        try:
+            v = fn()
+            return str(v) if v not in (None, "") else fallback
+        except Exception:
+            return fallback
+
+    add("Identitet", "Användare", safe(getpass.getuser), True)
+    add("Identitet", "Hostname", safe(socket.gethostname), True)
+    host = safe(current_host)
+    add("Identitet", "Tailscale-namn", host, True)
+    add("Identitet", "Tailscale-URL",
+        f"https://{host}/" if host and host != "localhost" else host, True)
+    add("Identitet", "Tailscale-IP", safe(tailnet_ip), True)
+
+    add("System", "OS",
+        f"{platform.system()} {platform.release()}".strip(), True)
+    add("System", "Kärnversion", safe(platform.version), True)
+    add("System", "Arkitektur", safe(platform.machine), False)
+    add("System", "Python", safe(platform.python_version), False)
+    uptime = "okänt"
+    try:
+        if os.path.exists("/proc/uptime"):
+            with open("/proc/uptime", encoding="utf-8") as f:
+                uptime = _humanize_dur(int(float(f.read().split()[0])))
+    except Exception:
+        pass
+    add("System", "Upptid", uptime, False)
+
+    cpu = safe(platform.processor)
+    try:
+        if sys.platform.startswith("linux") and os.path.exists("/proc/cpuinfo"):
+            with open("/proc/cpuinfo", encoding="utf-8",
+                      errors="replace") as f:
+                for line in f:
+                    if line.lower().startswith("model name"):
+                        cpu = line.split(":", 1)[1].strip()
+                        break
+    except Exception:
+        pass
+    add("Hårdvara", "CPU-modell", cpu or "okänt", True)
+    add("Hårdvara", "Kärnor",
+        f"{os.cpu_count() or 'okänt'}", True)
+    mem = "okänt"
+    try:
+        if os.path.exists("/proc/meminfo"):
+            with open("/proc/meminfo", encoding="utf-8") as f:
+                for line in f:
+                    if line.startswith("MemTotal:"):
+                        kb = int(line.split()[1])
+                        mem = f"{kb / 1024 / 1024:.1f} GiB"
+                        break
+        elif hasattr(os, "sysconf"):
+            pages = os.sysconf("SC_PHYS_PAGES")
+            psize = os.sysconf("SC_PAGE_SIZE")
+            mem = f"{pages * psize / 1024 ** 3:.1f} GiB"
+    except Exception:
+        pass
+    add("Hårdvara", "Minne", mem, True)
+    disk = "okänt"
+    try:
+        usage = shutil.disk_usage(os.path.abspath(os.sep))
+        disk = (f"{usage.total / 1024 ** 3:.1f} GiB "
+                f"(fritt {usage.free / 1024 ** 3:.1f} GiB)")
+    except Exception:
+        pass
+    add("Hårdvara", "Disk (rot)", disk, True)
+    add("Panel", "Exponering", CFG.get("exposure", "tailscale"), False)
+    add("Panel", "Lokal port", str(CFG.get("local_port", 4430)), True)
+    add("Panel", "Config-fil", CONFIG_FILE, True)
+    return rows
 def active_themes(d, disabled):
     """Teman aktiva datum d som inte är inaktiverade."""
     return [t for t in THEMES if t["id"] not in disabled and theme_active(t, d)]
@@ -1947,7 +2112,17 @@ def render(entries, serve_error=None, mode="real"):
         if not entries:
             rows.append("<p>Inga tjänster exponerade via tailscale serve.</p>")
     stamp = strftime("%Y-%m-%d %H:%M")
-    host_html = " — " + html.escape(current_host()) if mode == "real" else ""
+    page_title = header_label() if mode in ("real", "privacy") else "Tailnet"
+    title_btn_html = ""
+    if mode == "real":
+        title_btn_html = ('<button class="title-btn" id="title-edit" '
+                          'title="Byt namn / visningsläge för sidhuvudet" '
+                          'aria-label="Redigera sidhuvud">✎</button>')
+    header_json = json.dumps({
+        "name": header_name_setting(),
+        "mode": header_mode_setting(),
+        "modes": [[k, v[0]] for k, v in HEADER_PROVIDERS.items()],
+    }, ensure_ascii=False)
     footer_html = {
         "real": f'tailnet-index · portlistan läses live från '
                 f'<code>tailscale serve status</code> · status probas mot '
@@ -2010,21 +2185,22 @@ def render(entries, serve_error=None, mode="real"):
     js = (PAGE_JS
           .replace("__ENTRIES__", entries_json)
           .replace("__MODE__", json.dumps(mode))
-          .replace("__NEW_TAB__", json.dumps(new_tab)))
+          .replace("__NEW_TAB__", json.dumps(new_tab))
+          .replace("__HEADER__", header_json))
     return f"""<!doctype html>
 <html lang="sv" data-theme="tailnet-dark">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 {FAVICON_LINK}
-<title>Tailnet{host_html}</title>
+<title>{html.escape(page_title)}</title>
 <style>{PAGE_CSS}</style>
 </head>
 <body{body_style}>
 <main>
 <div class="top-row">
 <div>
-<h1>Tailnet{host_html}</h1>
+<h1>{html.escape(page_title)}{title_btn_html}</h1>
 <p class="sub">Projekt som går att nå via Tailscale (tailnet only). Grön punkt = svarar, röd = nere. <code>=</code> öppnar start/stopp, <code>i</code> visar hur projektet serveras.</p>
 </div>
 {theme_meta_html}
@@ -2340,6 +2516,7 @@ def render_settings():
 <div class="theme-group">Utseende</div>
 <div class="settings-grid">
 <a class="settings-card" href="/theme"><span><span class="settings-card-title">🎨 Teman</span><span class="settings-card-desc">Årstider, särdagar och grupp-toggles</span></span><span class="settings-card-arrow">→</span></a>
+<a class="settings-card" href="/settings/header"><span><span class="settings-card-title">✎ Sidhuvud</span><span class="settings-card-desc">Eget namn och framtida visningslägen (ordspråk/hjälptext)</span></span><span class="settings-card-arrow">→</span></a>
 </div>
 <div class="theme-group">Visning &amp; länkar</div>
 <div class="settings-grid">
@@ -2356,6 +2533,10 @@ def render_settings():
 <div class="theme-group">Filer &amp; avancerat</div>
 <div class="settings-grid">
 <a class="settings-card" href="/settings/advanced"><span><span class="settings-card-title">🗂 Filer &amp; avancerat</span><span class="settings-card-desc">registry_file · state_dir · opencode_state</span></span><span class="settings-card-arrow">→</span></a>
+</div>
+<div class="theme-group">System</div>
+<div class="settings-grid">
+<a class="settings-card" href="/settings/system"><span><span class="settings-card-title">🖥 Systeminfo</span><span class="settings-card-desc">OS, hårdvara, hostname &amp; Tailscale-URL — censureras i privacy</span></span><span class="settings-card-arrow">→</span></a>
 </div>
 <div class="theme-group">Hjälp</div>
 <div class="settings-grid">
@@ -2590,6 +2771,127 @@ def render_settings_advanced():
 <script>{SETTINGS_ADVANCED_JS}</script>
 </body>
 </html>"""
+SETTINGS_HEADER_JS = """
+const statusEl = document.getElementById('status');
+document.getElementById('save-settings').addEventListener('click', async () => {
+  const headerName = document.getElementById('header-name').value.trim();
+  const headerMode = document.getElementById('header-mode').value;
+  statusEl.textContent = 'Sparar…';
+  try {
+    const r = await fetch('/api/settings', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ header_name: headerName,
+                             header_mode: headerMode }),
+    });
+    const d = await r.json();
+    statusEl.textContent = d.detail || (d.ok ? 'Sparat.' : 'Misslyckades.');
+  } catch (e) { statusEl.textContent = 'Fel: ' + e.message; }
+});
+"""
+
+
+def render_settings_header():
+    """Inställningar → Sidhuvud: eget namn + framtida visningslägen."""
+    name = header_name_setting()
+    mode = header_mode_setting()
+    opts = "".join(
+        f'<option value="{html.escape(k)}"'
+        f'{" selected" if k == mode else ""}>{html.escape(v[0])}</option>'
+        for k, v in HEADER_PROVIDERS.items())
+    return f"""<!doctype html>
+<html lang="sv">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+{FAVICON_LINK}
+<title>Sidhuvud — Inställningar</title><style>{PAGE_CSS}</style>
+</head>
+<body>
+<main>
+<div class="top-row">
+<div>
+<h1>Sidhuvud</h1>
+<p class="sub">Rubriken och flikens titel — standard är Tailnet. Maskinens hostname/Tailscale-URL visas aldrig här (se Systeminfo).</p>
+</div>
+<span class="topbtns"><a class="btn top" href="/settings">← Inställningar</a><a class="btn top" href="/">← Panelen</a></span>
+</div>
+<div class="settings-row">
+<label for="header-name">Eget namn</label>
+<input type="text" id="header-name" maxlength="60" value="{html.escape(name)}" placeholder="Tailnet">
+<span class="hint">Tomt = Tailnet. Visas i rubriken och webbläsarfliken (real + privacy).</span>
+</div>
+<div class="settings-row">
+<label for="header-mode">Visningsläge</label>
+<select id="header-mode">{opts}</select>
+<span class="hint">Framtida lägen (t.ex. dagens ordspråk/hjälptext) kopplas in som providers; bara tillgängliga val listas.</span>
+</div>
+<div class="theme-actions">
+<button class="btn" id="save-settings">Spara</button>
+</div>
+<div class="theme-status" id="status"></div>
+</main>
+<script>{SETTINGS_HEADER_JS}</script>
+</body>
+</html>"""
+
+
+def render_system_info(mode="real"):
+    """Inställningar → Systeminfo: system- och hårdvaruinfo bakom en egen
+    sida/knapp. I privacy-läge maskas känsliga värden (användare, hostname,
+    Tailscale-URL/IP samt hårdvarufingeravtryck)."""
+    privacy = (mode == "privacy")
+    sections = []
+    current = None
+    for section, label, value, sensitive in collect_system_info():
+        if section != current:
+            sections.append((section, []))
+            current = section
+        masked = privacy and sensitive
+        shown = "dold (privacy)" if masked else value
+        sections[-1][1].append((label, shown, masked))
+    tables_html = []
+    for section, items in sections:
+        rows = "".join(
+            f'<tr><td class="k">{html.escape(label)}</td>'
+            f'<td class="v{" masked" if masked else ""}">'
+            f'{html.escape(shown)}</td></tr>'
+            for label, shown, masked in items)
+        tables_html.append(
+            f'<div class="theme-group">{html.escape(section)}</div>'
+            f'<table class="sysinfo">{rows}</table>')
+    if privacy:
+        toggle = ('<a class="btn top" href="/mode/real?next=/settings/system">'
+                  '👁 Riktig visning</a>')
+        banner = ('<div class="banner">Privacy-läge: identifierare och '
+                  'hårdvarufingeravtryck är dolda.</div>')
+    else:
+        toggle = ('<a class="btn top" href="/mode/privacy?next=/settings/system">'
+                  '🙈 Privacy</a>')
+        banner = ""
+    return f"""<!doctype html>
+<html lang="sv">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+{FAVICON_LINK}
+<title>Systeminfo — Inställningar</title><style>{PAGE_CSS}</style>
+</head>
+<body>
+<main>
+<div class="top-row">
+<div>
+<h1>Systeminfo</h1>
+<p class="sub">System- och hårdvaruinformation — läses bara när du öppnar denna sida. Känsliga värden döljs i privacy.</p>
+</div>
+<span class="topbtns"><a class="btn top" href="/settings">← Inställningar</a><a class="btn top" href="/">← Panelen</a>{toggle}</span>
+</div>
+{banner}
+{''.join(tables_html)}
+<p class="sub" style="margin-top:.8rem">Använd anslutningsknappen ovan för att växla till/från privacy utan att lämna sidan. Maskerade rader visas som <em>dold (privacy)</em>.</p>
+</main>
+</body>
+</html>"""
 # cache för prober (sidan + /api/status delar 5 s)
 _probe_cache = {"ts": 0.0, "entries": None, "error": None}
 # Insamlingsspärr — se cached_entries(): förhindrar att en prob som
@@ -2631,13 +2933,15 @@ class Handler(BaseHTTPRequestHandler):
             return "privacy"
         return "real"
 
-    def _set_mode(self, mode):
-        """Byt läge utan JS: cookie sätts av servern + redirect till /."""
+    def _set_mode(self, mode, next_path="/"):
+        """Byt läge utan JS: cookie sätts av servern + redirect."""
+        if not next_path or not next_path.startswith("/") or next_path.startswith("//"):
+            next_path = "/"
         self.send_response(303)
         self.send_header("Set-Cookie",
                          f"mode={mode}; Max-Age=31536000; "
                          "SameSite=Strict; Path=/")
-        self.send_header("Location", "/")
+        self.send_header("Location", next_path)
         self.send_header("Content-Length", "0")
         self.end_headers()
 
@@ -2735,13 +3039,15 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(body)
             return
-        m_priv = re.match(r"^/privacy/(on|off)$", self.path)
+        parsed_path = urlparse(self.path).path
+        m_priv = re.match(r"^/privacy/(on|off)$", parsed_path)
         if m_priv:  # bakåtkompatibla länkar mappas på mode-cookien
             self._set_mode("privacy" if m_priv.group(1) == "on" else "real")
             return
-        m_mode = re.match(r"^/mode/([a-z0-9]+)$", self.path)
+        m_mode = re.match(r"^/mode/([a-z0-9]+)$", parsed_path)
         if m_mode and m_mode.group(1) in VALID_MODES:
-            self._set_mode(m_mode.group(1))
+            nxt = parse_qs(urlparse(self.path).query).get("next", ["/"])[0]
+            self._set_mode(m_mode.group(1), nxt)
             return
         if self.path == "/setup":
             # Setup-vyn innehåller maskinens insida — bara i riktig visning
@@ -2822,10 +3128,18 @@ class Handler(BaseHTTPRequestHandler):
             return
         if self.path in ("/theme", "/settings", "/settings/display",
                          "/settings/server", "/settings/security",
-                         "/settings/advanced"):
+                         "/settings/advanced", "/settings/system",
+                         "/settings/header"):
             # Inställningar (hubb + undersidor) och Teman — riktig visning
             mode = self.view_mode()
-            if mode != "real":
+            if self.path == "/settings/system":
+                if mode not in ("real", "privacy"):
+                    body = render_notice(
+                        "Systeminfo finns bara i riktig visning eller "
+                        "privacy.").encode("utf-8")
+                else:
+                    body = render_system_info(mode).encode("utf-8")
+            elif mode != "real":
                 what = ("Teman" if self.path == "/theme"
                         else "Inställningar")
                 body = render_notice(
@@ -2841,6 +3155,8 @@ class Handler(BaseHTTPRequestHandler):
                 body = render_settings_security().encode("utf-8")
             elif self.path == "/settings/advanced":
                 body = render_settings_advanced().encode("utf-8")
+            elif self.path == "/settings/header":
+                body = render_settings_header().encode("utf-8")
             else:
                 body = render_settings().encode("utf-8")
             self.send_response(200)
@@ -3178,7 +3494,8 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError("begäran måste vara ett objekt")
             allowed = {"exposure", "hostname", "lan_ip", "local_port",
                        "show_date", "open_new_tab", "registry_file",
-                       "state_dir", "opencode_state", "token"}
+                       "state_dir", "opencode_state", "token",
+                       "header_name", "header_mode"}
             if not req or not any(k in allowed for k in req):
                 raise ValueError("inga inställningar att spara")
             updates = {}
@@ -3251,6 +3568,20 @@ class Handler(BaseHTTPRequestHandler):
                     raise ValueError("token får inte innehålla blanksteg "
                                      "(max 200 tecken)")
                 updates["token"] = tok
+            if "header_name" in req:
+                hn = req["header_name"]
+                if not isinstance(hn, str):
+                    raise ValueError("header_name måste vara text")
+                hn = hn.strip()
+                if len(hn) > 60 or any(ord(c) < 32 for c in hn):
+                    raise ValueError("header_name är ogiltigt (max 60 tecken)")
+                updates["header_name"] = hn
+            if "header_mode" in req:
+                hm = req["header_mode"]
+                if hm not in HEADER_PROVIDERS:
+                    raise ValueError("header_mode måste vara en av: "
+                                     + ", ".join(HEADER_PROVIDERS))
+                updates["header_mode"] = hm
         except Exception as e:
             self._json({"ok": False, "detail": f"felaktig begäran: {e}"},
                        code=400)
@@ -3277,7 +3608,8 @@ class Handler(BaseHTTPRequestHandler):
             data["themes"] = themes
             for key in ("exposure", "hostname", "lan_ip", "open_new_tab",
                         "local_port", "registry_file", "state_dir",
-                        "opencode_state", "token"):
+                        "opencode_state", "token", "header_name",
+                        "header_mode"):
                 if key in updates:
                     data[key] = updates[key]
             tmp = CONFIG_FILE + ".tmp"
@@ -3323,6 +3655,10 @@ class Handler(BaseHTTPRequestHandler):
         if "token" in updates:
             CFG["token"] = updates["token"]
             TOKEN = str(updates["token"])
+        if "header_name" in updates:
+            CFG["header_name"] = updates["header_name"]
+        if "header_mode" in updates:
+            CFG["header_mode"] = updates["header_mode"]
         _host_cache["ts"] = 0.0
         _host_cache["host"] = ""
         _tsip_cache["ip"] = None
@@ -3461,6 +3797,8 @@ def run_self_test():
                       and 'href="/settings/server"' in text
                       and 'href="/settings/security"' in text
                       and 'href="/settings/advanced"' in text
+                      and 'href="/settings/header"' in text
+                      and 'href="/settings/system"' in text
                       and "config.json" in text
                       and 'id="exposure"' not in text)
                 check("GET /settings (hubb)", ok, f"status {status}")
@@ -3512,6 +3850,27 @@ def run_self_test():
                 check("GET /settings/advanced", ok, f"status {status}")
             except Exception as e:
                 check("GET /settings/advanced", False, str(e))
+            try:
+                status, _ct, body = fetch(base + "/settings/header")
+                text = body.decode("utf-8", "replace")
+                ok = (status == 200 and "<h1>Sidhuvud</h1>" in text
+                      and 'id="header-name"' in text
+                      and 'id="header-mode"' in text
+                      and 'id="save-settings"' in text)
+                check("GET /settings/header (sidhuvud)", ok,
+                      f"status {status}")
+            except Exception as e:
+                check("GET /settings/header (sidhuvud)", False, str(e))
+            try:
+                status, _ct, body = fetch(base + "/settings/system")
+                text = body.decode("utf-8", "replace")
+                ok = (status == 200 and "<h1>Systeminfo</h1>" in text
+                      and "Identitet" in text and "Hårdvara" in text
+                      and "/mode/privacy?next=/settings/system" in text)
+                check("GET /settings/system (systeminfo)", ok,
+                      f"status {status}")
+            except Exception as e:
+                check("GET /settings/system (systeminfo)", False, str(e))
             try:
                 status, _ct, body = fetch(base + "/theme")
                 text = body.decode("utf-8", "replace")
@@ -3586,6 +3945,23 @@ def run_self_test():
                       ok, f"status {status}")
             except Exception as e:
                 check("POST /api/settings (sparar config + syns i vyn)",
+                      False, str(e))
+            try:
+                payload = json.dumps({"header_name": "Selftest-rubrik",
+                                      "header_mode": "name"}).encode()
+                status, _ct, body = fetch(
+                    base + "/api/settings", data=payload,
+                    headers={"Content-Type": "application/json",
+                             "Origin": base})
+                data = json.loads(body.decode("utf-8", "replace"))
+                _, _ct, home = fetch(base + "/")
+                ok = (status == 200 and data.get("ok") is True
+                      and b"<title>Selftest-rubrik</title>" in home
+                      and b"id=\"title-edit\"" in home)
+                check("POST /api/settings (sidhuvud + titelknapp)", ok,
+                      f"status {status}")
+            except Exception as e:
+                check("POST /api/settings (sidhuvud + titelknapp)",
                       False, str(e))
     finally:
         if proc is not None:

@@ -154,7 +154,13 @@ class TestRealView(Base):
         self.assertEqual(code, 200)
         self.assertIn(REAL_NAME, body)                      # namnet syns
         self.assertIn("uppe · ", body)                      # upptid bär statusraden
-        self.assertIn(HOSTNAME, body)                       # hostname i riktig visning
+        title = re.search(r"<title>(.*?)</title>", body).group(1)
+        h1 = re.search(r"<h1>(.*?)</h1>", body).group(1)
+        self.assertNotIn(HOSTNAME, title)                   # hostname bara i systeminfo
+        self.assertNotIn(HOSTNAME, h1)
+        self.assertIn("Tailnet", title)
+        self.assertIn("Tailnet", h1)
+        self.assertIn('id="title-edit"', body)
 
     def test_api_status_carries_state(self):
         mod, port = self.boot()
@@ -545,7 +551,8 @@ class TestThemeHTTP(Base):
         self.assertEqual(code, 200)
         self.assertIn("<h1>Inställningar</h1>", body)
         for href in ("/theme", "/settings/display", "/settings/server",
-                     "/settings/security", "/settings/advanced", "/setup"):
+                     "/settings/security", "/settings/advanced",
+                     "/settings/header", "/settings/system", "/setup"):
             self.assertIn(f'href="{href}"', body)
         self.assertIn("Övrig config (redigeras i config.json)", body)
         self.assertIn("config.json", body)
@@ -637,6 +644,85 @@ class TestThemeHTTP(Base):
             origin=f"http://127.0.0.1:{port}", payload=payload)
         self.assertEqual(code, 403)  # riktig visning krävs
         self.assertFalse(data["ok"])
+
+    def test_header_custom_name_edit_button_and_settings_page(self):
+        mod, port = self.boot()
+        origin = f"http://127.0.0.1:{port}"
+        code, page = self.get(port, "/settings/header")
+        self.assertEqual(code, 200)
+        self.assertIn("<h1>Sidhuvud</h1>", page)
+        for fid in ("header-name", "header-mode", "save-settings"):
+            self.assertIn(f'id="{fid}"', page)
+        code, data = post(
+            f"{origin}/api/settings", origin=origin,
+            payload={"header_name": "Hemma <3", "header_mode": "name"})
+        self.assertEqual(code, 200)
+        self.assertTrue(data["ok"])
+        _, home = self.get(port, "/")
+        title = re.search(r"<title>(.*?)</title>", home).group(1)
+        h1 = re.search(r"<h1>(.*?)</h1>", home).group(1)
+        self.assertIn("Hemma &lt;3", title)
+        self.assertIn("Hemma &lt;3", h1)
+        self.assertNotIn(HOSTNAME, h1)
+        self.assertIn('id="title-edit"', home)
+        # privacy visar namnet men inte redigera-knappen eller hostname
+        _, priv = self.get(port, "/", cookie="mode=privacy")
+        self.assertIn("Hemma &lt;3", priv)
+        self.assertNotIn('id="title-edit"', priv)
+        self.assertNotIn(HOSTNAME, priv)
+        # ogiltiga värden avvisas
+        cod, dat = post(f"{origin}/api/settings", origin=origin,
+                        payload={"header_mode": "finns-inte"})
+        self.assertEqual(cod, 400)
+        self.assertFalse(dat["ok"])
+        cod, dat = post(f"{origin}/api/settings", origin=origin,
+                        payload={"header_name": "x" * 61})
+        self.assertEqual(cod, 400)
+        self.assertFalse(dat["ok"])
+        cod, dat = post(f"{origin}/api/settings", origin=origin,
+                        payload={"header_name": "rad\nbyte"})
+        self.assertEqual(cod, 400)
+        self.assertFalse(dat["ok"])
+
+    def test_system_info_page_and_privacy_toggle(self):
+        mod, port = self.boot()
+        code, body = self.get(port, "/settings/system")
+        self.assertEqual(code, 200)
+        self.assertIn("<h1>Systeminfo</h1>", body)
+        self.assertIn(HOSTNAME, body)
+        self.assertIn(f"https://{HOSTNAME}/", body)
+        self.assertIn("Identitet", body)
+        self.assertIn("Hårdvara", body)
+        self.assertIn("CPU-modell", body)
+        self.assertIn("/mode/privacy?next=/settings/system", body)
+        # privacy-läge maskerar identifierare + hårdvaruinfo
+        code, priv = self.get(port, "/settings/system", cookie="mode=privacy")
+        self.assertEqual(code, 200)
+        self.assertIn("dold (privacy)", priv)
+        self.assertNotIn(HOSTNAME, priv)
+        self.assertNotIn(f"https://{HOSTNAME}/", priv)
+        self.assertIn("/mode/real?next=/settings/system", priv)
+        # exempel-läget visar bara notice
+        code, notice = self.get(port, "/settings/system",
+                                cookie="mode=example2")
+        self.assertEqual(code, 200)
+        self.assertIn("riktig visning", notice)
+        self.assertNotIn("Identitet", notice)
+        # mode-route med next redirectar tillbaka till systeminfo
+        class _NR(urllib.request.HTTPRedirectHandler):
+            def redirect_request(self, *a, **k):
+                return None
+        opener = urllib.request.build_opener(_NR)
+        try:
+            opener.open(
+                f"http://127.0.0.1:{port}/mode/privacy"
+                "?next=/settings/system")
+            self.fail("förväntade 303-redirect")
+        except urllib.error.HTTPError as err:
+            self.assertEqual(err.code, 303)
+            self.assertEqual(err.headers.get("Location"),
+                             "/settings/system")
+            self.assertIn("mode=privacy", err.headers.get("Set-Cookie", ""))
 
     def test_post_settings_advanced_security_and_partial(self):
         mod, port = self.boot()
@@ -972,7 +1058,8 @@ class TestFavicon(Base):
         mod, port = self.boot(exposure="local")
         for path in ("/", "/setup", "/settings", "/settings/display",
                      "/settings/server", "/settings/security",
-                     "/settings/advanced", "/theme", "/login"):
+                     "/settings/advanced", "/settings/header",
+                     "/settings/system", "/theme", "/login"):
             code, body = self.get(port, path)
             self.assertEqual(code, 200)
             self.assertIn('/favicon.ico', body)

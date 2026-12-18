@@ -50,12 +50,16 @@ The root of your domain becomes an index — not some single app's page.
   applies to the page, embedded JSON and API — the copy buttons can never
   copy anything that is not rendered.
 - **Settings** (`/settings`) — hub gathering the subpages:
-  **Teman** (`/theme`), **Visning & länkar** (`/settings/display`),
-  **Server & exponering** (`/settings/server`; also `local_port`),
-  **Säkerhet** (`/settings/security`; token) and **Filer & avancerat**
-  (`/settings/advanced`; `registry_file`, `state_dir`, `opencode_state`),
-  plus help (`/setup`) and an "Övrig config (redigeras i config.json)" box
-  for any unknown keys in `config.json`. The button is labelled
+  **Teman** (`/theme`), **Sidhuvud** (`/settings/header`; custom name/
+  future display modes — machine hostname/URL never appears in the header),
+  **Visning & länkar** (`/settings/display`), **Server & exponering**
+  (`/settings/server`; also `local_port`), **Säkerhet**
+  (`/settings/security`; token), **Filer & avancerat**
+  (`/settings/advanced`; `registry_file`, `state_dir`, `opencode_state`)
+  and **Systeminfo** (`/settings/system`; OS/hardware/hostname/Tailscale
+  URL behind its own page, with a privacy toggle on the page and masking of
+  sensitive values), plus help (`/setup`) and an "Övrig config" box for
+  unknown keys in `config.json`. The button is labelled
   **⚙ Inställningar** (visible in privacy too; changes require real view).
 - **Themes** (`/theme`) — subtle mood: season accent + glyph
   (🌸 ☀️ 🍂 ❄️) and special days (Lucia, Midsummer's Eve/Day with the
@@ -178,9 +182,10 @@ bash scripts/update.sh --check   # checks only, touches no service
 built-in self-test (`python3 tailnet-index.py --self-test`) starts an
 isolated candidate on its own port with a temp config/state and exercises
 `/healthz`, the start page (including mobile CSS and favicon links),
-`/settings` (hub), `/settings/display` (display & links),
-`/settings/server` (server & exposure), `/theme` (themes),
-`/favicon.svg`/`.ico` and `/api/settings` + `/api/theme` persistence. Then the unit tests run. Only when everything
+`/settings` (hub), `/settings/display`, `/settings/server`,
+`/settings/security`, `/settings/advanced`, `/settings/header`,
+`/settings/system`, `/theme` (themes), `/favicon.svg`/`.ico` and
+`/api/settings` + `/api/theme` persistence. Then the unit tests run. Only when everything
 is green is the service restarted (systemd unit if present, otherwise the
 manual process on the configured port — it must be owned by you; otherwise
 everything aborts without stopping anything) and the live version is
@@ -262,9 +267,15 @@ All keys are optional (defaults apply).
 | `registry_file` | `registry.json` | path to the registry; relative = next to the panel |
 | `themes` | `{"disabled": [], "show_date": true}` | theme settings — written via the `/theme` page, not by hand |
 | `open_new_tab` | `true` | open service links in a new tab — set (and written) via `/settings/display` |
+| `header_name` | `""` | custom name in header/tab (empty = Tailnet) — `/settings/header` or the ✎ button |
+| `header_mode` | `name` | header display mode; provider hook for future modes (e.g. quote/help) |
 
-The web UI changes `exposure`, `hostname`, `lan_ip`, `themes.show_date` and
-`open_new_tab` via `/settings`, and themes via `/theme`.
+The web UI changes `exposure`, `hostname`, `lan_ip`, `local_port`,
+`token`, `registry_file`, `state_dir`, `opencode_state`,
+`themes.show_date`, `open_new_tab`, `header_name` and `header_mode`
+via `/settings` subpages, and themes via `/theme`. `local_port` takes
+effect on the next panel restart. Machine hostname/Tailscale URL never
+appears in the header — only on `/settings/system`.
 
 Advanced: `TAILNET_INDEX_CONFIG` and `TAILNET_INDEX_REGISTRY` override the
 paths (used by the tests).
