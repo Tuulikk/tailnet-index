@@ -614,6 +614,123 @@ class TestBookmarks(Base):
         self.assertNotIn("Visa bokmärken", home)
 
 
+    def test_import_page_and_netscape_html_preview_merge_replace(self):
+        mod, port = self.boot()
+        origin = f"http://127.0.0.1:{port}"
+        code, page = self.get(port, "/settings/bookmarks/import")
+        self.assertEqual(code, 200)
+        self.assertIn("Importera bokmärken", page)
+        for fid in ("bm-file", "bm-preview", "bm-merge", "bm-replace"):
+            self.assertIn(f'id="{fid}"', page)
+        html = (
+            '<!DOCTYPE NETSCAPE-Bookmark-file-1><DL><p>'
+            '<DT><H3>Utveckling</H3><DL><p>'
+            '<DT><A HREF="https://example.com/">Ex</A>'
+            '<DT><H3>Sub</H3><DL><p>'
+            '<DT><A HREF="https://sub.example/">SubEx</A>'
+            '</DL><p></DL><p>'
+            '<DT><A HREF="javascript:void(0)">Skip</A>'
+            '</DL><p>')
+        payload = {"filename": "ff.html", "content": html,
+                   "action": "preview"}
+        code, data = post(f"{origin}/api/bookmarks/import",
+                          origin=origin, payload=payload)
+        self.assertEqual(code, 200)
+        self.assertTrue(data["ok"])
+        self.assertEqual(data["format"], "netscape-html")
+        self.assertEqual(data["count"], 2)
+        self.assertEqual(data["skipped"], 1)
+        titles = [s["title"] for s in data["sections"]]
+        self.assertIn("Utveckling", titles)
+        self.assertIn("Utveckling / Sub", titles)
+        self.assertFalse(os.path.exists(
+            os.path.join(self.tmp, "bookmarks.json")))
+        # merge skriver filen
+        payload["action"] = "merge"
+        code, data = post(f"{origin}/api/bookmarks/import",
+                          origin=origin, payload=payload)
+        self.assertEqual(code, 200)
+        self.assertTrue(data["ok"])
+        with open(os.path.join(self.tmp, "bookmarks.json"),
+                  encoding="utf-8") as f:
+            saved = json.load(f)
+        self.assertEqual(sum(len(s["bookmarks"]) for s in saved["sections"]), 2)
+        _, home = self.get(port, "/")
+        self.assertIn("Visa bokmärken", home)
+        # replace ersätter befintligt innehåll
+        payload2 = {"filename": "ett.html",
+                    "content": '<DL><p><DT><A HREF="https://only.example/">Bara</A></DL><p>',
+                    "action": "replace"}
+        code, data = post(f"{origin}/api/bookmarks/import",
+                          origin=origin, payload=payload2)
+        self.assertEqual(code, 200)
+        with open(os.path.join(self.tmp, "bookmarks.json"),
+                  encoding="utf-8") as f:
+            saved = json.load(f)
+        self.assertEqual(len(saved["sections"]), 1)
+        self.assertEqual(saved["sections"][0]["bookmarks"][0]["name"], "Bara")
+        # trasig/importerbar tom fil avvisas
+        code, data = post(f"{origin}/api/bookmarks/import", origin=origin,
+                          payload={"filename": "x.html", "content": "inte bokmärken",
+                                   "action": "preview"})
+        self.assertEqual(code, 400)
+        self.assertFalse(data["ok"])
+        code, data = post(f"{origin}/api/bookmarks/import", origin=origin,
+                          payload={"filename": "x.html", "content": html,
+                                   "action": "preview"})
+        self.assertEqual(code, 200)
+        code, data = post(f"{origin}/api/bookmarks/import",
+                          payload={"filename": "x.html", "content": html,
+                                   "action": "preview"})
+        self.assertEqual(code, 403)
+        code, data = post(
+            f"{origin}/api/bookmarks/import", cookie="mode=example2",
+            origin=origin,
+            payload={"filename": "x.html", "content": html,
+                     "action": "preview"})
+        self.assertEqual(code, 403)
+
+    def test_import_firefox_and_chromium_json(self):
+        mod, port = self.boot()
+        origin = f"http://127.0.0.1:{port}"
+        ff = {"guid": "root________", "title": "", "children": [
+            {"title": "Bookmarks Toolbar", "typeCode": 2, "children": [
+                {"title": "Mapp", "typeCode": 2, "children": [
+                    {"title": "FF", "typeCode": 1,
+                     "uri": "https://ff.example/"}]},
+                {"title": "RootBm", "typeCode": 1,
+                 "uri": "https://root.example/"}]}]}
+        code, data = post(f"{origin}/api/bookmarks/import", origin=origin,
+                          payload={"filename": "bookmarks-2026.json",
+                                   "content": json.dumps(ff),
+                                   "action": "preview"})
+        self.assertEqual(code, 200)
+        self.assertEqual(data["format"], "firefox-json")
+        self.assertEqual(data["count"], 2)
+        self.assertEqual({s["title"] for s in data["sections"]},
+                         {"Bookmarks Toolbar", "Bookmarks Toolbar / Mapp"})
+        chrome = {"roots": {"bookmark_bar": {
+            "type": "folder", "name": "Bookmarks bar", "children": [
+                {"type": "url", "name": "Chrome",
+                 "url": "https://chrome.example/"},
+                {"type": "folder", "name": "Mapp", "children": [
+                    {"type": "url", "name": "Nested",
+                     "url": "https://nested.example/"}]}]}}}
+        code, data = post(f"{origin}/api/bookmarks/import", origin=origin,
+                          payload={"filename": "Bookmarks",
+                                   "content": json.dumps(chrome),
+                                   "action": "preview"})
+        self.assertEqual(code, 200)
+        self.assertEqual(data["format"], "chromium-json")
+        self.assertEqual(data["count"], 2)
+        self.assertIn("Bookmarks bar / Mapp",
+                      [s["title"] for s in data["sections"]])
+        code, data = post(f"{origin}/api/bookmarks/import", origin=origin,
+                          payload={"filename": "x.json", "content": "{trasig",
+                                   "action": "preview"})
+        self.assertEqual(code, 400)
+
+
 class TestThemeHTTP(Base):
     """Tema-ytan: /theme-sidan, /api/theme-sparning och att exempel-lägena
     förblir rent. Griparna skiljer på element (class="…") och CSS-regler —
@@ -1210,7 +1327,8 @@ class TestFavicon(Base):
                      "/settings/server", "/settings/security",
                      "/settings/advanced", "/settings/header",
                      "/settings/system", "/settings/bookmarks",
-                     "/bookmarks", "/theme", "/login"):
+                     "/settings/bookmarks/import", "/bookmarks",
+                     "/theme", "/login"):
             code, body = self.get(port, path)
             self.assertEqual(code, 200)
             self.assertIn('/favicon.ico', body)

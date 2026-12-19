@@ -71,7 +71,11 @@ Roten på din domän blir ett index — inte någon enskild apps sida.
   `bookmarks-assets/`). På/av + visning på huvudsidan via `bookmarks` i
   config.json: knapp (`toggle`), flikar (`tabs`) eller helt dold
   (`hidden`, nås via Inställningar). Inget bokmärkes-UI syns om listan är
-  tom. Exempel: `bookmarks.example.json`.
+  tom. Exempel: `bookmarks.example.json`. Import via
+  `/settings/bookmarks/import`: Firefox JSON-backup, Chromium/Chrome
+  Bookmarks och Netscape-HTML (Firefox/Chrome/Edge/Safari) — mappar blir
+  sektioner (djupa mappar som "A / B"), förhandsgranska och välj lägg
+  till eller ersätt.
 - **Webbläsarikon** — `favicon.svg`/`favicon.ico` (svans till vänster +
   fyra punktnoder till höger), serveras på `/favicon.svg` och
   `/favicon.ico` och länkas i alla HTML-vyer (även login/notice).

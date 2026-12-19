@@ -73,7 +73,10 @@ The root of your domain becomes an index — not some single app's page.
   `bookmarks-assets/`). On/off + how they appear on the main page via
   `bookmarks` in config.json: button (`toggle`), tabs (`tabs`) or hidden
   (`hidden`, reachable via Settings). No bookmark UI appears when the list
-  is empty. Example: `bookmarks.example.json`.
+  is empty. Example: `bookmarks.example.json`. Import at
+  `/settings/bookmarks/import`: Firefox JSON backup, Chromium/Chrome
+  Bookmarks and Netscape HTML (Firefox/Chrome/Edge/Safari) — folders become
+  sections (nested folders as "A / B"), preview first then merge or replace.
 - **Browser icon** — `favicon.svg`/`favicon.ico` (tail on the left + four
   dot nodes on the right), served at `/favicon.svg` and `/favicon.ico`
   and linked in every HTML view (including login/notice).

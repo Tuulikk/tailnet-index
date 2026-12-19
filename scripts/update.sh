@@ -202,7 +202,13 @@ text = body.decode("utf-8", "replace")
 checks.append(("/settings/bookmarks (Bokmärken)", (
     status == 200 and "<h1>Bokmärken</h1>" in text
     and 'id="bookmarks-enabled"' in text
-    and 'id="bookmarks-nav"' in text and 'href="/bookmarks"' in text)))
+    and 'id="bookmarks-nav"' in text and 'href="/bookmarks"' in text
+    and 'href="/settings/bookmarks/import"' in text)))
+status, _ct, body = get("/settings/bookmarks/import")
+text = body.decode("utf-8", "replace")
+checks.append(("/settings/bookmarks/import", (
+    status == 200 and "<h1>Importera bokmärken</h1>" in text
+    and 'id="bm-file"' in text and 'id="bm-preview"' in text)))
 status, _ct, body = get("/bookmarks")
 text = body.decode("utf-8", "replace")
 checks.append(("/bookmarks (sida)", (

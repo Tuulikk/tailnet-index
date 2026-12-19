@@ -35,6 +35,7 @@ import subprocess
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
+from html.parser import HTMLParser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from time import strftime
 from datetime import date, datetime, timedelta
@@ -2021,6 +2022,246 @@ def bookmark_image_src(image):
     return "/bookmarks/asset/" + quote(name)
 
 
+IMPORT_MAX_BYTES = 2_000_000
+
+
+def _norm_import_url(url):
+    url = (url or "").strip()
+    try:
+        p = urlparse(url)
+    except Exception:
+        return None
+    if p.scheme in ("http", "https") and p.netloc:
+        return url
+    return None
+
+
+class _NetscapeBookmarkParser(HTMLParser):
+    """Netscape bookmark-HTML (Firefox/Chrome/Edge/Safari-export)."""
+
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.root = {"title": "", "children": []}
+        self.stack = [self.root]
+        self.pending_folder = None
+        self.capture = None
+        self.skipped = 0
+
+    def handle_starttag(self, tag, attrs):
+        tag = tag.lower()
+        if tag == "dl":
+            if self.pending_folder is not None:
+                folder = {"title": self.pending_folder, "children": []}
+                self.stack[-1]["children"].append(folder)
+                self.stack.append(folder)
+                self.pending_folder = None
+            elif len(self.stack) > 1:
+                container = {"title": "", "children": []}
+                self.stack[-1]["children"].append(container)
+                self.stack.append(container)
+            return
+        if self.capture is None and tag == "h3":
+            self.capture = {"tag": "h3", "text": []}
+        elif self.capture is None and tag == "a":
+            ad = {str(k).lower(): (v or "") for k, v in attrs}
+            href = ad.get("href", "").strip()
+            if href:
+                self.capture = {"tag": "a", "text": [], "href": href,
+                                "description": ad.get("description", "").strip()}
+            else:
+                self.skipped += 1
+
+    def handle_endtag(self, tag):
+        tag = tag.lower()
+        if self.capture is not None and tag == self.capture["tag"]:
+            text = "".join(self.capture["text"]).strip()
+            if tag == "h3":
+                self.pending_folder = text
+            else:
+                self.stack[-1]["children"].append({
+                    "title": text or self.capture["href"],
+                    "url": self.capture["href"],
+                    "description": self.capture["description"],
+                    "image": "",
+                })
+            self.capture = None
+        elif tag == "dl":
+            if len(self.stack) > 1:
+                self.stack.pop()
+
+    def handle_data(self, data):
+        if self.capture is not None:
+            self.capture["text"].append(data)
+
+
+def _flatten_import_tree(nodes, default_title="Bokmärken"):
+    sections, skipped = [], 0
+
+    def walk(children, path):
+        nonlocal skipped
+        direct, folders = [], []
+        for node in children:
+            if not isinstance(node, dict):
+                skipped += 1
+                continue
+            if node.get("url"):
+                url = _norm_import_url(node.get("url"))
+                if not url:
+                    skipped += 1
+                    continue
+                name = str(node.get("title") or "").strip() or url
+                direct.append({
+                    "name": name,
+                    "url": url,
+                    "description": str(node.get("description") or "").strip(),
+                    "image": str(node.get("image") or "").strip(),
+                })
+            else:
+                folders.append(node)
+        if direct:
+            sections.append({
+                "title": " / ".join(path) if path else default_title,
+                "text": "",
+                "bookmarks": direct,
+            })
+        for folder in folders:
+            name = str(folder.get("title") or "").strip() or "Sektion"
+            kids = folder.get("children")
+            if isinstance(kids, list):
+                walk(kids, path + [name])
+
+    walk(nodes, [])
+    return sections, skipped
+
+
+def _normalize_import_sections(raw):
+    sections, skipped = [], 0
+    for sec in raw.get("sections") or []:
+        if not isinstance(sec, dict):
+            skipped += 1
+            continue
+        title = str(sec.get("title") or "").strip() or "Sektion"
+        text = str(sec.get("text") or "").strip()
+        items = []
+        raw_items = sec.get("bookmarks")
+        if not isinstance(raw_items, list):
+            raw_items = []
+        for bm in raw_items:
+            if not isinstance(bm, dict):
+                skipped += 1
+                continue
+            name = str(bm.get("name") or "").strip()
+            url = _norm_import_url(bm.get("url"))
+            if not name or not url:
+                skipped += 1
+                continue
+            items.append({
+                "name": name,
+                "url": url,
+                "description": str(bm.get("description") or "").strip(),
+                "image": str(bm.get("image") or "").strip(),
+            })
+        if items or text:
+            sections.append({"title": title, "text": text, "bookmarks": items})
+    return sections, skipped
+
+
+def _ff_node(node):
+    out = {"title": str(node.get("title") or ""), "children": []}
+    if node.get("uri"):
+        out["url"] = str(node.get("uri") or "")
+        out["description"] = str(node.get("description") or "")
+        out["image"] = str(node.get("image") or "")
+    kids = node.get("children")
+    if isinstance(kids, list):
+        out["children"] = [_ff_node(k) for k in kids if isinstance(k, dict)]
+    return out
+
+
+def _chrome_node(node):
+    out = {"title": str(node.get("name") or ""), "children": []}
+    if node.get("type") == "url" and node.get("url"):
+        out["url"] = str(node.get("url") or "")
+    kids = node.get("children")
+    if isinstance(kids, list):
+        out["children"] = [_chrome_node(k) for k in kids if isinstance(k, dict)]
+    return out
+
+
+def parse_bookmark_import(filename, content):
+    text = (content or "").lstrip("\ufeff \t\r\n")
+    if not text:
+        raise ValueError("filen är tom")
+    if text.startswith("{") or text.startswith("["):
+        try:
+            raw = json.loads(text)
+        except Exception as e:
+            raise ValueError(f"ogiltig JSON: {e}")
+        if isinstance(raw, dict) and isinstance(raw.get("roots"), dict):
+            trees = []
+            for key in ("bookmark_bar", "other", "synced"):
+                node = raw["roots"].get(key)
+                if isinstance(node, dict):
+                    trees.append(_chrome_node(node))
+            sections, skipped = _flatten_import_tree(trees)
+            if not sections:
+                raise ValueError("hittade inga bokmärken i Chromium-filen")
+            return "chromium-json", sections, skipped
+        if isinstance(raw, dict) and isinstance(raw.get("sections"), list):
+            sections, skipped = _normalize_import_sections(raw)
+            return "bookmarks-json", sections, skipped
+        if isinstance(raw, dict) and isinstance(raw.get("children"), list):
+            trees = [_ff_node(k) for k in raw["children"] if isinstance(k, dict)]
+            sections, skipped = _flatten_import_tree(trees)
+            if not sections:
+                raise ValueError("hittade inga bokmärken i Firefox-filen")
+            return "firefox-json", sections, skipped
+        raise ValueError("okänt JSON-format (Firefox-backup, Chromium "
+                         "Bookmarks eller sections-format)")
+    parser = _NetscapeBookmarkParser()
+    try:
+        parser.feed(content)
+        parser.close()
+    except Exception as e:
+        raise ValueError(f"kunde inte tolka HTML: {e}")
+    sections, skipped = _flatten_import_tree(parser.root["children"])
+    skipped += parser.skipped
+    if not sections:
+        raise ValueError("hittade inga bokmärken i filen (Netscape-HTML-export "
+                         "förväntas)")
+    return "netscape-html", sections, skipped
+
+
+def write_bookmarks_import(sections, action="merge"):
+    if action not in ("merge", "replace"):
+        raise ValueError("action måste vara merge eller replace")
+    if action == "merge":
+        existing, err = load_bookmarks()
+        if err:
+            raise ValueError(f"befintlig bookmarks.json är ogiltig: {err}")
+        out = [{"title": s["title"], "text": s["text"],
+                "bookmarks": list(s["bookmarks"])} for s in existing]
+        by_title = {s["title"]: s for s in out}
+        for sec in sections:
+            if sec["title"] in by_title:
+                by_title[sec["title"]]["bookmarks"].extend(sec["bookmarks"])
+            else:
+                new_sec = {"title": sec["title"],
+                           "text": sec.get("text", ""),
+                           "bookmarks": list(sec["bookmarks"])}
+                out.append(new_sec)
+                by_title[sec["title"]] = new_sec
+    else:
+        out = [{"title": s["title"], "text": s.get("text", ""),
+                "bookmarks": list(s["bookmarks"])} for s in sections]
+    os.makedirs(os.path.dirname(os.path.abspath(BOOKMARKS_FILE)),
+                exist_ok=True)
+    tmp = BOOKMARKS_FILE + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump({"sections": out}, f, ensure_ascii=False, indent=2)
+        f.write("\n")
+    os.replace(tmp, BOOKMARKS_FILE)
+    return sum(len(s["bookmarks"]) for s in sections)
 def bookmark_count():
     sections, _err = load_bookmarks()
     return sum(len(s["bookmarks"]) for s in sections)
@@ -3131,7 +3372,7 @@ def render_settings_bookmarks():
 <h1>Bokmärken</h1>
 <p class="sub">Sajter utanför tjänstelistan — egen innehållsfil (bookmarks.json), på/av och visning på huvudsidan.</p>
 </div>
-<span class="topbtns"><a class="btn top" href="/settings">← Inställningar</a><a class="btn top" href="/">← Panelen</a><a class="btn top" href="/bookmarks">🔖 Öppna bokmärken</a></span>
+<span class="topbtns"><a class="btn top" href="/settings">← Inställningar</a><a class="btn top" href="/">← Panelen</a><a class="btn top" href="/bookmarks">🔖 Öppna bokmärken</a><a class="btn top" href="/settings/bookmarks/import">📥 Importera</a></span>
 </div>
 <label class="theme-item"><input type="checkbox" id="bookmarks-enabled"{enabled_checked}><span>Bokmärkesfunktionen på (av = inga bokmärkesytor på huvudsidan)</span></label>
 <div class="settings-row">
@@ -3234,6 +3475,109 @@ def render_bookmarks(mode="real"):
 {tabs}
 {''.join(parts)}
 </main>
+</body>
+</html>"""
+SETTINGS_BOOKMARKS_IMPORT_JS = """
+const statusEl = document.getElementById('status');
+const previewBox = document.getElementById('preview-box');
+const mergeBtn = document.getElementById('bm-merge');
+const replaceBtn = document.getElementById('bm-replace');
+function esc(s) {
+  const d = document.createElement('div');
+  d.textContent = s == null ? '' : String(s);
+  return d.innerHTML;
+}
+async function sendImport(action) {
+  const input = document.getElementById('bm-file');
+  const file = input.files && input.files[0];
+  if (!file) { statusEl.textContent = 'Välj en bokmärkesfil först.'; return null; }
+  statusEl.textContent = action === 'preview' ? 'Läser & förhandsgranskar…' : 'Importerar…';
+  try {
+    const content = await file.text();
+    const r = await fetch('/api/bookmarks/import', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ filename: file.name, content, action }),
+    });
+    const d = await r.json();
+    if (!d.ok) { statusEl.textContent = 'Fel: ' + (d.detail || 'misslyckades'); return null; }
+    return d;
+  } catch (e) { statusEl.textContent = 'Fel: ' + e.message; return null; }
+}
+document.getElementById('bm-preview').addEventListener('click', async () => {
+  const d = await sendImport('preview');
+  if (!d) return;
+  previewBox.hidden = false;
+  previewBox.innerHTML = '<b>' + esc(d.detail) + '</b> — hoppade över ' +
+    esc(d.skipped) + ' ogiltiga poster.' +
+    (d.sections || []).map(sec =>
+      '<div class="theme-group">' + esc(sec.title) + '</div>' +
+      '<div>' + (sec.bookmarks || []).slice(0, 12).map(b =>
+        '<div>' + esc(b.name) + ' — <code>' + esc(b.url) + '</code></div>'
+      ).join('') +
+      ((sec.bookmarks || []).length > 12 ? '<div>… +' + (sec.bookmarks.length - 12) + ' till</div>' : '') +
+      '</div>').join('');
+  mergeBtn.disabled = false;
+  replaceBtn.disabled = false;
+});
+document.getElementById('bm-merge').addEventListener('click', async () => {
+  const d = await sendImport('merge');
+  if (d) {
+    statusEl.textContent = d.detail || 'Klart.';
+    mergeBtn.disabled = true;
+    replaceBtn.disabled = true;
+    setTimeout(() => { location.href = '/bookmarks'; }, 900);
+  }
+});
+document.getElementById('bm-replace').addEventListener('click', async () => {
+  if (!confirm('Ersätta hela bookmarks.json med filens innehåll?')) return;
+  const d = await sendImport('replace');
+  if (d) {
+    statusEl.textContent = d.detail || 'Klart.';
+    mergeBtn.disabled = true;
+    replaceBtn.disabled = true;
+    setTimeout(() => { location.href = '/bookmarks'; }, 900);
+  }
+});
+"""
+
+
+def render_settings_bookmarks_import():
+    """Inställningar → Bokmärken → Importera: fil → förhandsgranskning →
+    lägg till eller ersätt bookmarks.json."""
+    return f"""<!doctype html>
+<html lang="sv">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+{FAVICON_LINK}
+<title>Importera bokmärken — Inställningar</title><style>{PAGE_CSS}</style>
+</head>
+<body>
+<main>
+<div class="top-row">
+<div>
+<h1>Importera bokmärken</h1>
+<p class="sub">Läs in Firefox-backup (JSON), Netscape-HTML-export (Firefox/Chrome/Edge/Safari) eller Chromium/Chrome Bookmarks-fil. Förhandsgranska först — välj sedan lägg till eller ersätt.</p>
+</div>
+<span class="topbtns"><a class="btn top" href="/settings/bookmarks">← Bokmärken</a><a class="btn top" href="/settings">← Inställningar</a><a class="btn top" href="/">← Panelen</a></span>
+</div>
+<div class="theme-group">Fil</div>
+<div class="settings-row">
+<label for="bm-file">Bokmärkesfil</label>
+<input type="file" id="bm-file" accept=".json,.html,.htm">
+<span class="hint">Mappar blir sektioner (djupa mappar som "Huvud / Undermapp"); endast http/https-länkar importeras. Bild/description tas med när formatet har dem.</span>
+</div>
+<div class="theme-actions">
+<button class="btn" id="bm-preview">Läs in &amp; förhandsgranska</button>
+<button class="btn" id="bm-merge" disabled>Lägg till i bookmarks.json</button>
+<button class="btn" id="bm-replace" disabled>Ersätt bookmarks.json</button>
+</div>
+<div class="settings-info" id="preview-box" hidden></div>
+<div class="theme-status" id="status"></div>
+<p class="sub" style="margin-top:.8rem">Samma sak kan göras manuellt: skriv/redigera <code>bookmarks.json</code> direkt (se <code>bookmarks.example.json</code>).</p>
+</main>
+<script>{SETTINGS_BOOKMARKS_IMPORT_JS}</script>
 </body>
 </html>"""
 # cache för prober (sidan + /api/status delar 5 s)
@@ -3512,7 +3856,8 @@ class Handler(BaseHTTPRequestHandler):
         if self.path in ("/theme", "/settings", "/settings/display",
                          "/settings/server", "/settings/security",
                          "/settings/advanced", "/settings/system",
-                         "/settings/header", "/settings/bookmarks"):
+                         "/settings/header", "/settings/bookmarks",
+                         "/settings/bookmarks/import"):
             # Inställningar (hubb + undersidor) och Teman — riktig visning
             mode = self.view_mode()
             if self.path == "/settings/system":
@@ -3542,6 +3887,8 @@ class Handler(BaseHTTPRequestHandler):
                 body = render_settings_header().encode("utf-8")
             elif self.path == "/settings/bookmarks":
                 body = render_settings_bookmarks().encode("utf-8")
+            elif self.path == "/settings/bookmarks/import":
+                body = render_settings_bookmarks_import().encode("utf-8")
             else:
                 body = render_settings().encode("utf-8")
             self.send_response(200)
@@ -3641,6 +3988,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._handle_theme()
         if self.path == "/api/settings":
             return self._handle_settings()
+        if self.path == "/api/bookmarks/import":
+            return self._handle_bookmark_import()
         if self.path != "/api/action":
             self.send_response(404)
             self.end_headers()
@@ -4099,6 +4448,73 @@ class Handler(BaseHTTPRequestHandler):
                 extra_headers["Set-Cookie"] = (
                     "token=; Max-Age=0; SameSite=Strict; Path=/")
         self._json({"ok": True, "detail": detail}, headers=extra_headers)
+    def _handle_bookmark_import(self):
+        """Importera bokmärken (preview/merge/replace) från Firefox JSON,
+        Chromium Bookmarks JSON eller Netscape HTML. Skyddad som
+        /api/settings: token + same-origin + riktig visning."""
+        if TOKEN and not self._authorized():
+            self._json({"ok": False, "detail": "token krävs"}, code=401)
+            return
+        origin = self.headers.get("Origin", "")
+        allowed = {
+            f"https://{current_host()}",
+            f"http://127.0.0.1:{LOCAL_PORT}",
+            f"http://localhost:{LOCAL_PORT}",
+        }
+        if origin not in allowed:
+            self._json({"ok": False, "detail": "origin ej tillåten"}, code=403)
+            return
+        if self.view_mode() != "real":
+            self._json({"ok": False,
+                        "detail": "bokmärkesimport kräver riktig visning"},
+                       code=403)
+            return
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+            if length > IMPORT_MAX_BYTES:
+                self._json({"ok": False,
+                            "detail": "filen är för stor (max 2 MB)"}, code=413)
+                return
+            req = json.loads(self.rfile.read(length) or b"{}")
+            if not isinstance(req, dict):
+                raise ValueError("begäran måste vara ett objekt")
+            content = req.get("content")
+            if not isinstance(content, str) or not content.strip():
+                raise ValueError("content måste vara icke-tom text")
+            if len(content.encode("utf-8")) > IMPORT_MAX_BYTES:
+                self._json({"ok": False,
+                            "detail": "filen är för stor (max 2 MB)"}, code=413)
+                return
+            action = req.get("action", "preview")
+            if action not in ("preview", "merge", "replace"):
+                raise ValueError("action måste vara preview, merge eller replace")
+            filename = str(req.get("filename") or "")
+        except Exception as e:
+            self._json({"ok": False, "detail": f"felaktig begäran: {e}"},
+                       code=400)
+            return
+        try:
+            fmt, sections, skipped = parse_bookmark_import(filename, content)
+            total = sum(len(s["bookmarks"]) for s in sections)
+            if action == "preview":
+                self._json({
+                    "ok": True, "format": fmt, "sections": sections,
+                    "count": total, "skipped": skipped,
+                    "detail": (f"{total} bokmärken i {len(sections)} "
+                               f"sektioner (format {fmt})"),
+                })
+                return
+            written = write_bookmarks_import(sections, action)
+            self._json({
+                "ok": True, "format": fmt,
+                "detail": (f"Importerade {written} bokmärken ({action}) — "
+                           f"{len(sections)} sektioner."),
+            })
+        except ValueError as e:
+            self._json({"ok": False, "detail": str(e)}, code=400)
+        except Exception as e:
+            self._json({"ok": False,
+                        "detail": f"kunde inte importera: {e}"}, code=500)
     def log_message(self, fmt, *args):
         sys.stderr.write("[tailnet-index] %s\n" % (fmt % args))
 
@@ -4316,6 +4732,38 @@ def run_self_test():
                       f"status {status}")
             except Exception as e:
                 check("GET /settings/bookmarks (bokmärken)", False, str(e))
+            try:
+                status, _ct, body = fetch(base + "/settings/bookmarks/import")
+                text = body.decode("utf-8", "replace")
+                ok = (status == 200 and "<h1>Importera bokmärken</h1>" in text
+                      and 'id="bm-file"' in text and 'id="bm-preview"' in text
+                      and 'id="bm-merge"' in text and 'id="bm-replace"' in text)
+                check("GET /settings/bookmarks/import", ok,
+                      f"status {status}")
+            except Exception as e:
+                check("GET /settings/bookmarks/import", False, str(e))
+            try:
+                html_import = ('<DL><p><DT><H3>Importmapp</H3><DL><p>'
+                               '<DT><A HREF="https://import.example/">Importlänk</A>'
+                               '</DL><p></DL><p>')
+                payload = json.dumps({"filename": "bookmarks.html",
+                                      "content": html_import,
+                                      "action": "preview"}).encode()
+                status, _ct, body = fetch(
+                    base + "/api/bookmarks/import", data=payload,
+                    headers={"Content-Type": "application/json",
+                             "Origin": base})
+                data = json.loads(body.decode("utf-8", "replace"))
+                ok = (status == 200 and data.get("ok") is True
+                      and data.get("format") == "netscape-html"
+                      and data.get("count") == 1
+                      and data.get("sections", [{}])[0].get("title")
+                      == "Importmapp")
+                check("POST /api/bookmarks/import (förhandsgranskning)", ok,
+                      f"status {status}")
+            except Exception as e:
+                check("POST /api/bookmarks/import (förhandsgranskning)",
+                      False, str(e))
             try:
                 status, _ct, body = fetch(base + "/bookmarks")
                 text = body.decode("utf-8", "replace")
