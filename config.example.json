@@ -11,5 +11,9 @@
   "open_new_tab": true,
   "header_name": "",
   "header_mode": "name",
-  "header_keep_prefix": true
+  "header_keep_prefix": true,
+  "bookmarks": {
+    "enabled": true,
+    "nav": "toggle"
+  }
 }

@@ -162,7 +162,8 @@ checks.append(("/settings (hubb)", (
     and 'href="/settings/security"' in text
     and 'href="/settings/advanced"' in text
     and 'href="/settings/header"' in text
-    and 'href="/settings/system"' in text and "config.json" in text)))
+    and 'href="/settings/system"' in text
+    and 'href="/settings/bookmarks"' in text and "config.json" in text)))
 status, _ct, body = get("/settings/display")
 text = body.decode("utf-8", "replace")
 checks.append(("/settings/display (Visning & länkar)", (
@@ -196,6 +197,16 @@ checks.append(("/settings/system (Systeminfo)", (
     status == 200 and "<h1>Systeminfo</h1>" in text
     and "Identitet" in text and "Hårdvara" in text
     and "/mode/privacy?next=/settings/system" in text)))
+status, _ct, body = get("/settings/bookmarks")
+text = body.decode("utf-8", "replace")
+checks.append(("/settings/bookmarks (Bokmärken)", (
+    status == 200 and "<h1>Bokmärken</h1>" in text
+    and 'id="bookmarks-enabled"' in text
+    and 'id="bookmarks-nav"' in text and 'href="/bookmarks"' in text)))
+status, _ct, body = get("/bookmarks")
+text = body.decode("utf-8", "replace")
+checks.append(("/bookmarks (sida)", (
+    status == 200 and "Bokmärken" in text and "/settings" in text)))
 status, _ct, body = get("/theme")
 text = body.decode("utf-8", "replace")
 checks.append(("/theme (Teman)", (

@@ -48,6 +48,7 @@ def boot(tmp, exposure="tailscale", token="", registry=None):
         json.dump(cfg, f)
     os.environ["TAILNET_INDEX_CONFIG"] = os.path.join(tmp, "config.json")
     os.environ["TAILNET_INDEX_REGISTRY"] = os.path.join(tmp, "registry.json")
+    os.environ["TAILNET_INDEX_BOOKMARKS"] = os.path.join(tmp, "bookmarks.json")
 
     spec = importlib.util.spec_from_file_location(
         "panel_" + os.path.basename(tmp).replace("-", "_"), PANEL)
@@ -478,6 +479,139 @@ class TestThemeEngine(unittest.TestCase):
         self.assertEqual(
             self.mod.sv_now(self.mod.datetime(2026, 12, 15, 14, 32)),
             "tis 15 dec 2026 - 14:32")
+
+
+class TestBookmarks(Base):
+    """Bokmärken: egen fil, sektioner/text, valfri bild, på/av + nav-lägen
+    (toggle/tabs/hidden) och att inget syns utan bokmärken."""
+
+    SAMPLE = {
+        "sections": [
+            {"title": "Vardag", "text": "Saker jag öppnar ofta",
+             "bookmarks": [
+                 {"name": "Exempel", "url": "https://example.com/",
+                  "description": "Kort text"},
+                 {"name": "Med bild", "url": "https://example.org/",
+                  "image": "ikon.png"}]},
+            {"title": "Textsektion", "text": "Bara text", "bookmarks": []},
+        ]
+    }
+
+    def write_bm(self, data):
+        path = os.path.join(self.tmp, "bookmarks.json")
+        with open(path, "w", encoding="utf-8") as f:
+            if isinstance(data, str):
+                f.write(data)
+            else:
+                json.dump(data, f, ensure_ascii=False)
+
+    def test_no_bookmarks_means_no_nav_and_empty_page(self):
+        mod, port = self.boot()
+        code, home = self.get(port, "/")
+        self.assertEqual(code, 200)
+        self.assertNotIn("Visa bokmärken", home)
+        self.assertNotIn('class="view-tabs"', home)
+        code, page = self.get(port, "/bookmarks")
+        self.assertEqual(code, 200)
+        self.assertIn("Inga bokmärken", page)
+        code, st = self.get(port, "/settings/bookmarks")
+        self.assertEqual(code, 200)
+        for fid in ("bookmarks-enabled", "bookmarks-nav",
+                    "save-settings"):
+            self.assertIn(f'id="{fid}"', st)
+        self.assertIn('href="/bookmarks"', st)
+        self.assertIn("Ingen", st)
+
+    def test_toggle_button_sections_text_images_and_assets(self):
+        mod, port = self.boot()
+        self.write_bm(self.SAMPLE)
+        assets = os.path.join(self.tmp, "bookmarks-assets")
+        os.makedirs(assets, exist_ok=True)
+        with open(os.path.join(assets, "ikon.png"), "wb") as f:
+            f.write(b"\x89PNG\r\n\x1a\n" + b"0" * 20)
+        _, home = self.get(port, "/")
+        self.assertIn("🔖 Visa bokmärken", home)
+        self.assertIn('href="/bookmarks"', home)
+        _, page = self.get(port, "/bookmarks")
+        self.assertIn("Vardag", page)
+        self.assertIn("Saker jag öppnar ofta", page)
+        self.assertIn("Textsektion", page)
+        self.assertIn("Bara text", page)
+        self.assertIn("Exempel", page)
+        self.assertIn("https://example.com/", page)
+        self.assertIn('target="_blank" rel="noopener noreferrer"', page)
+        self.assertIn("/bookmarks/asset/ikon.png", page)
+        self.assertIn("📋 Visa tjänster", page)
+        # lokal bild serveras; path traversal nekas
+        resp = urllib.request.urlopen(
+            f"http://127.0.0.1:{port}/bookmarks/asset/ikon.png")
+        self.assertEqual(resp.status, 200)
+        self.assertTrue(resp.read().startswith(b"\x89PNG"))
+        with self.assertRaises(urllib.error.HTTPError) as ctx:
+            urllib.request.urlopen(
+                f"http://127.0.0.1:{port}/bookmarks/asset/..%2Fbookmarks.json")
+        self.assertEqual(ctx.exception.code, 404)
+        # privacy och exempel visar bara notice, bokmärken syns inte där
+        _, priv = self.get(port, "/bookmarks", cookie="mode=privacy")
+        self.assertIn("riktig visning", priv)
+        self.assertNotIn("Vardag", priv)
+        _, phome = self.get(port, "/", cookie="mode=privacy")
+        self.assertNotIn("Visa bokmärken", phome)
+
+    def test_tabs_hidden_disabled_and_validation(self):
+        mod, port = self.boot()
+        origin = f"http://127.0.0.1:{port}"
+        self.write_bm(self.SAMPLE)
+        code, data = post(f"{origin}/api/settings", origin=origin,
+                          payload={"bookmarks_nav": "tabs"})
+        self.assertEqual(code, 200)
+        _, home = self.get(port, "/")
+        self.assertIn('class="view-tabs"', home)
+        self.assertIn(">Services</a>", home)
+        self.assertIn(">Bookmarks</a>", home)
+        self.assertNotIn("Visa bokmärken", home)
+        _, page = self.get(port, "/bookmarks")
+        self.assertIn('class="view-tabs"', page)
+        # hidden: inget på huvudsidan men sidan nås via inställningar
+        code, data = post(f"{origin}/api/settings", origin=origin,
+                          payload={"bookmarks_nav": "hidden"})
+        self.assertEqual(code, 200)
+        _, home = self.get(port, "/")
+        self.assertNotIn("Visa bokmärken", home)
+        self.assertNotIn('class="view-tabs"', home)
+        _, st = self.get(port, "/settings/bookmarks")
+        self.assertIn('href="/bookmarks"', st)
+        _, page = self.get(port, "/bookmarks")
+        self.assertIn("Vardag", page)
+        # enabled=false: inga ytor, bokmärkessidan visar avstängd-notis
+        code, data = post(f"{origin}/api/settings", origin=origin,
+                          payload={"bookmarks_enabled": False})
+        self.assertEqual(code, 200)
+        _, page = self.get(port, "/bookmarks")
+        self.assertIn("Bokmärken är avstängda", page)
+        self.assertNotIn("Vardag", page)
+        _, st = self.get(port, "/settings/bookmarks")
+        self.assertNotIn('id="bookmarks-enabled" checked', st)
+        with open(os.path.join(self.tmp, "config.json"), encoding="utf-8") as f:
+            cfg = json.load(f)
+        self.assertEqual(cfg["bookmarks"]["enabled"], False)
+        self.assertEqual(cfg["bookmarks"]["nav"], "hidden")
+        for bad in ({"bookmarks_nav": "bogus"},
+                    {"bookmarks_enabled": "ja"}):
+            code, data = post(f"{origin}/api/settings", origin=origin,
+                              payload=bad)
+            self.assertEqual(code, 400)
+            self.assertFalse(data["ok"])
+
+    def test_invalid_json_is_graceful(self):
+        mod, port = self.boot()
+        self.write_bm("{trasig json")
+        _, page = self.get(port, "/bookmarks")
+        self.assertEqual(200, 200)
+        self.assertIn("ogiltig JSON", page)
+        self.assertIn("Bokmärken", page)
+        _, home = self.get(port, "/")
+        self.assertNotIn("Visa bokmärken", home)
 
 
 class TestThemeHTTP(Base):
@@ -1075,7 +1209,8 @@ class TestFavicon(Base):
         for path in ("/", "/setup", "/settings", "/settings/display",
                      "/settings/server", "/settings/security",
                      "/settings/advanced", "/settings/header",
-                     "/settings/system", "/theme", "/login"):
+                     "/settings/system", "/settings/bookmarks",
+                     "/bookmarks", "/theme", "/login"):
             code, body = self.get(port, path)
             self.assertEqual(code, 200)
             self.assertIn('/favicon.ico', body)

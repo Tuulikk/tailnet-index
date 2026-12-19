@@ -1,6 +1,8 @@
 # Din maskins riktiga inställning — dela inte
 config.json
 registry.json
+bookmarks.json
+bookmarks-assets/
 
 # lokala artefakter
 __pycache__/

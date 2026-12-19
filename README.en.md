@@ -67,6 +67,13 @@ The root of your domain becomes an index — not some single app's page.
   moving Friday rule, Christmas Eve, New Year's Eve, May the 4th). Toggle
   per theme, per group, or all; saved to config.json. Themes show only in
   real + privacy mode — the example modes stay clean (invented worlds).
+- **Bookmarks** (`/bookmarks`, `/settings/bookmarks`) — custom sections
+  with section text and sites in a separate `bookmarks.json` (name, url,
+  optional description/image; image can be a URL or a file in
+  `bookmarks-assets/`). On/off + how they appear on the main page via
+  `bookmarks` in config.json: button (`toggle`), tabs (`tabs`) or hidden
+  (`hidden`, reachable via Settings). No bookmark UI appears when the list
+  is empty. Example: `bookmarks.example.json`.
 - **Browser icon** — `favicon.svg`/`favicon.ico` (tail on the left + four
   dot nodes on the right), served at `/favicon.svg` and `/favicon.ico`
   and linked in every HTML view (including login/notice).
@@ -271,6 +278,7 @@ All keys are optional (defaults apply).
 | `header_name` | `""` | custom name in header/tab (empty = Tailnet) — `/settings/header` or the ✎ button |
 | `header_mode` | `name` | header display mode; provider hook for future modes (e.g. quote/help) |
 | `header_keep_prefix` | `true` | show `Tailnet - Name` (true) or just `Name` (false) |
+| `bookmarks` | `{"enabled": true, "nav": "toggle"}` | bookmark feature on/off + main-page surface (`toggle`/`tabs`/`hidden`) — written via `/settings/bookmarks` |
 
 The web UI changes `exposure`, `hostname`, `lan_ip`, `local_port`,
 `token`, `registry_file`, `state_dir`, `opencode_state`,

@@ -65,6 +65,13 @@ Roten på din domän blir ett index — inte någon enskild apps sida.
   fredagsregel, julafton, nyårsafton, May the 4th). Toggla per tema, per
   grupp eller alla; sparas till config.json. Teman visas bara i riktig +
   privacy-läge — exempel-lägena förblir rent (inbillade världar).
+- **Bokmärken** (`/bookmarks`, `/settings/bookmarks`) — egna sektioner
+  med sektionstext och sajter i en egen `bookmarks.json` (namn, url,
+  valfri beskrivning/bild; bild kan vara URL eller fil i
+  `bookmarks-assets/`). På/av + visning på huvudsidan via `bookmarks` i
+  config.json: knapp (`toggle`), flikar (`tabs`) eller helt dold
+  (`hidden`, nås via Inställningar). Inget bokmärkes-UI syns om listan är
+  tom. Exempel: `bookmarks.example.json`.
 - **Webbläsarikon** — `favicon.svg`/`favicon.ico` (svans till vänster +
   fyra punktnoder till höger), serveras på `/favicon.svg` och
   `/favicon.ico` och länkas i alla HTML-vyer (även login/notice).
@@ -270,6 +277,7 @@ Alla nycklar är valfria (defaults tillämpas).
 | `header_name` | `""` | eget namn i sidhuvud/flik (tomt = Tailnet) — `/settings/header` eller ✎-knappen |
 | `header_mode` | `name` | visningsläge för sidhuvudet; provider-krok för framtida lägen (t.ex. ordspråk/hjälptext) |
 | `header_keep_prefix` | `true` | visa `Tailnet - Namn` (true) eller bara `Namn` (false) |
+| `bookmarks` | `{"enabled": true, "nav": "toggle"}` | bokmärkesfunktion på/av + visning på huvudsidan (`toggle`/`tabs`/`hidden`) — skrivs via `/settings/bookmarks` |
 
 Webb-UI:t ändrar `exposure`, `hostname`, `lan_ip`, `local_port`,
 `token`, `registry_file`, `state_dir`, `opencode_state`,

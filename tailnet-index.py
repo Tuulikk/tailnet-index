@@ -24,6 +24,7 @@ import getpass
 import html
 import http.client
 import json
+import mimetypes
 import os
 import re
 import signal
@@ -37,7 +38,7 @@ from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from time import strftime
 from datetime import date, datetime, timedelta
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, quote, unquote, urlparse
 
 # ------------------------------------------------ konfig (config.json)
 # Publik kod ska inte veta vilken maskin den kör på: hostname, sökvägar,
@@ -72,6 +73,10 @@ TOKEN = str(CFG["token"])
 REGISTRY_FILE = (os.environ.get("TAILNET_INDEX_REGISTRY")
                  or (CFG["registry_file"] if os.path.isabs(CFG["registry_file"])
                      else os.path.join(PANEL_DIR, CFG["registry_file"])))
+BOOKMARKS_FILE = (os.environ.get("TAILNET_INDEX_BOOKMARKS")
+                  or os.path.join(PANEL_DIR, "bookmarks.json"))
+BOOKMARKS_ASSETS_DIR = os.path.join(os.path.dirname(BOOKMARKS_FILE),
+                                    "bookmarks-assets")
 
 
 def _abspath(p):
@@ -1252,6 +1257,35 @@ main { max-width: 44rem; margin: 3rem auto; padding: 0 1rem; }
 .sysinfo td.k { color: #8b90a3; white-space: nowrap; width: 11rem; }
 .sysinfo td.v { color: #d5d8e2; word-break: break-word; }
 .sysinfo td.v.masked { color: #737a90; font-style: italic; }
+.view-tabs { display: flex; gap: 0.3rem; margin: 0 0 1rem;
+             border-bottom: 1px solid #2b3040; }
+.view-tab { padding: 0.45rem 0.9rem; border: 1px solid #2b3040;
+  border-bottom: none; border-radius: 8px 8px 0 0; color: #9aa0b2;
+  text-decoration: none; font-size: 0.9rem; background: #1c1f29; }
+.view-tab:hover { color: #e9eaf0; }
+.view-tab.active { color: #e9eaf0; background: #242836;
+  border-color: #3a4056; }
+.bookmark-section { margin-bottom: 1.4rem; }
+.bookmark-section-text { margin: -0.4rem 0 0.7rem; color: #9aa0b2;
+  font-size: 0.85rem; max-width: 38rem; }
+.bookmark-grid { display: grid; gap: 0.6rem;
+  grid-template-columns: repeat(auto-fill, minmax(16rem, 1fr)); }
+.bookmark-card { display: flex; gap: 0.7rem; align-items: flex-start;
+  background: #1c1f29; border: 1px solid #2b3040; border-radius: 8px;
+  padding: 0.7rem 0.8rem; text-decoration: none; color: inherit; }
+.bookmark-card:hover { background: #242836; border-color: #3a4056; }
+.bookmark-icon { width: 36px; height: 36px; flex: none; border-radius: 6px;
+  background: #242836; color: #5b9dd9; display: flex; align-items: center;
+  justify-content: center; overflow: hidden; font-weight: 600;
+  font-size: 1rem; }
+.bookmark-icon img { width: 100%; height: 100%; object-fit: cover;
+  display: block; }
+.bookmark-initial { display: flex; }
+.bookmark-body { min-width: 0; }
+.bookmark-title { display: block; color: #5b9dd9; font-weight: 600;
+  font-size: 0.98rem; overflow-wrap: anywhere; }
+.bookmark-desc { display: block; color: #9aa0b2; font-size: 0.82rem;
+  margin-top: 0.15rem; }
 .theme-status { margin-top: 0.6rem; font-size: 0.85rem; color: #8b90a3;
                 min-height: 1.2em; }
 .btn.top { width: auto; height: 30px; padding: 0 0.75rem; font-size: 0.82rem;
@@ -1900,6 +1934,125 @@ def header_label():
     return value[:80] or "Tailnet"
 
 
+BOOKMARKS_NAV_MODES = {
+    "toggle": "Knapp i verktygsraden (Visa bokmärken / Visa tjänster)",
+    "tabs": "Flikar (Services / Bookmarks)",
+    "hidden": "Dold på huvudsidan (nås via Inställningar → Bokmärken)",
+}
+
+
+def bookmarks_cfg():
+    b = CFG.get("bookmarks")
+    return b if isinstance(b, dict) else {}
+
+
+def bookmarks_enabled():
+    return bool(bookmarks_cfg().get("enabled", True))
+
+
+def bookmarks_nav():
+    nav = bookmarks_cfg().get("nav", "toggle")
+    return nav if nav in BOOKMARKS_NAV_MODES else "toggle"
+
+
+def load_bookmarks():
+    """Läs bookmarks.json (egen innehållsfil). Returnerar (sektioner, fel).
+    Tolerant mot handredigering: ogiltiga poster hoppas över och rapporteras;
+    saknad fil = tom lista utan fel."""
+    try:
+        with open(BOOKMARKS_FILE, encoding="utf-8") as f:
+            raw = json.load(f)
+    except FileNotFoundError:
+        return [], None
+    except json.JSONDecodeError as e:
+        return [], f"bookmarks.json: ogiltig JSON ({e})"
+    except Exception as e:
+        return [], f"bookmarks.json: kunde inte läsas ({e})"
+    if not isinstance(raw, dict) or not isinstance(raw.get("sections"), list):
+        return [], ("bookmarks.json: toppen måste vara ett objekt med "
+                    "listan 'sections'")
+    sections, errors = [], []
+    for si, sec in enumerate(raw.get("sections") or [], 1):
+        if not isinstance(sec, dict):
+            errors.append(f"sektion {si} är inte ett objekt")
+            continue
+        title = str(sec.get("title", "")).strip() or f"Sektion {si}"
+        text = str(sec.get("text", "")).strip()
+        raw_items = sec.get("bookmarks")
+        if raw_items is None:
+            raw_items = []
+        if not isinstance(raw_items, list):
+            errors.append(f"sektion {si}: 'bookmarks' måste vara en lista")
+            raw_items = []
+        items = []
+        for bi, bm in enumerate(raw_items, 1):
+            if not isinstance(bm, dict):
+                errors.append(f"bokmärke {si}.{bi} är inte ett objekt")
+                continue
+            name = str(bm.get("name", "")).strip()
+            url = str(bm.get("url", "")).strip()
+            if not name or not url:
+                errors.append(f"bokmärke {si}.{bi} saknar name eller url")
+                continue
+            parsed = urlparse(url)
+            if parsed.scheme not in ("http", "https") or not parsed.netloc:
+                errors.append(f"bokmärke '{name}': url måste vara http/https")
+                continue
+            items.append({
+                "name": name,
+                "url": url,
+                "description": str(bm.get("description", "")).strip(),
+                "image": str(bm.get("image", "")).strip(),
+            })
+        sections.append({"title": title, "text": text, "bookmarks": items})
+    return sections, ("; ".join(errors) if errors else None)
+
+
+def bookmark_image_src(image):
+    """Extern http(s)-URL eller säkert lokalt filnamn i bookmarks-assets/."""
+    image = (image or "").strip()
+    if not image:
+        return None
+    if image.startswith(("http://", "https://")):
+        return image
+    name = os.path.basename(image)
+    if name != image or name in (".", "..") or name.startswith("."):
+        return None
+    return "/bookmarks/asset/" + quote(name)
+
+
+def bookmark_count():
+    sections, _err = load_bookmarks()
+    return sum(len(s["bookmarks"]) for s in sections)
+
+
+def bookmarks_toggle_btn(mode, current):
+    if mode != "real" or not bookmarks_enabled():
+        return ""
+    if bookmarks_nav() != "toggle":
+        return ""
+    if bookmark_count() == 0:
+        return ""
+    if current == "services":
+        return ('<a class="btn top" href="/bookmarks" '
+                'title="Visa bokmärken">🔖 Visa bokmärken</a>')
+    return ('<a class="btn top" href="/" '
+            'title="Visa tjänster">📋 Visa tjänster</a>')
+
+
+def bookmarks_tabs_html(mode, current):
+    if mode != "real" or not bookmarks_enabled():
+        return ""
+    if bookmarks_nav() != "tabs":
+        return ""
+    if bookmark_count() == 0:
+        return ""
+    s_act = " active" if current == "services" else ""
+    b_act = " active" if current == "bookmarks" else ""
+    return (f'<nav class="view-tabs" aria-label="Vy">'
+            f'<a class="view-tab{s_act}" href="/">Services</a>'
+            f'<a class="view-tab{b_act}" href="/bookmarks">Bookmarks</a>'
+            f'</nav>')
 def collect_system_info():
     """(sektion, etikett, värde, känslig) för Systeminfo-sidan. Läses bara
     när sidan öppnas; känsliga värden maskas i privacy-läge."""
@@ -2134,6 +2287,8 @@ def render(entries, serve_error=None, mode="real"):
         title_btn_html = ('<button class="title-btn" id="title-edit" '
                           'title="Byt namn / visningsläge för sidhuvudet" '
                           'aria-label="Redigera sidhuvud">✎</button>')
+    bookmark_btn = bookmarks_toggle_btn(mode, "services")
+    bookmark_tabs = bookmarks_tabs_html(mode, "services")
     header_json = json.dumps({
         "name": header_name_setting(),
         "mode": header_mode_setting(),
@@ -2225,6 +2380,7 @@ def render(entries, serve_error=None, mode="real"):
 <div class="top-right">
 <span class="topbtns" id="view-btns">
 {theme_btn}
+{bookmark_btn}
 <button class="btn top" id="copy-all" title="Kopiera listan som text">⧉ Kopiera lista</button>
 {hist_btn}
 {order_btn}
@@ -2236,6 +2392,7 @@ def render(entries, serve_error=None, mode="real"):
 </span>
 </div>
 {banner_html}
+{bookmark_tabs}
 <ul>
 {''.join(rows)}
 </ul>
@@ -2507,6 +2664,7 @@ def render_settings():
     known_keys = {
         "exposure", "hostname", "local_port", "state_dir", "opencode_state",
         "lan_ip", "token", "registry_file", "themes", "open_new_tab",
+        "header_name", "header_mode", "header_keep_prefix", "bookmarks",
     }
     extra_keys = sorted(k for k in CFG if k not in known_keys)
     unknown_html = (
@@ -2534,6 +2692,10 @@ def render_settings():
 <div class="settings-grid">
 <a class="settings-card" href="/theme"><span><span class="settings-card-title">🎨 Teman</span><span class="settings-card-desc">Årstider, särdagar och grupp-toggles</span></span><span class="settings-card-arrow">→</span></a>
 <a class="settings-card" href="/settings/header"><span><span class="settings-card-title">✎ Sidhuvud</span><span class="settings-card-desc">Eget namn och framtida visningslägen (ordspråk/hjälptext)</span></span><span class="settings-card-arrow">→</span></a>
+</div>
+<div class="theme-group">Innehåll</div>
+<div class="settings-grid">
+<a class="settings-card" href="/settings/bookmarks"><span><span class="settings-card-title">🔖 Bokmärken</span><span class="settings-card-desc">På/av, visning (knapp/flikar/dold) och bookmarks.json</span></span><span class="settings-card-arrow">→</span></a>
 </div>
 <div class="theme-group">Visning &amp; länkar</div>
 <div class="settings-grid">
@@ -2913,6 +3075,167 @@ def render_system_info(mode="real"):
 </main>
 </body>
 </html>"""
+SETTINGS_BOOKMARKS_JS = """
+const statusEl = document.getElementById('status');
+document.getElementById('save-settings').addEventListener('click', async () => {
+  const enabled = document.getElementById('bookmarks-enabled').checked;
+  const nav = document.getElementById('bookmarks-nav').value;
+  statusEl.textContent = 'Sparar…';
+  try {
+    const r = await fetch('/api/settings', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ bookmarks_enabled: enabled,
+                             bookmarks_nav: nav }),
+    });
+    const d = await r.json();
+    statusEl.textContent = d.detail || (d.ok ? 'Sparat.' : 'Misslyckades.');
+  } catch (e) { statusEl.textContent = 'Fel: ' + e.message; }
+});
+"""
+
+
+def render_settings_bookmarks():
+    """Inställningar → Bokmärken: på/av, navigering och filstatus."""
+    enabled_checked = " checked" if bookmarks_enabled() else ""
+    nav = bookmarks_nav()
+    nav_opts = "".join(
+        f'<option value="{html.escape(k)}"'
+        f'{" selected" if k == nav else ""}>{html.escape(v)}</option>'
+        for k, v in BOOKMARKS_NAV_MODES.items())
+    sections, err = load_bookmarks()
+    total = sum(len(s["bookmarks"]) for s in sections)
+    if err:
+        status_html = f'<div class="banner">⚠ {html.escape(err)}</div>'
+    elif not os.path.exists(BOOKMARKS_FILE):
+        status_html = ('<div class="settings-info">Ingen '
+                       '<code>bookmarks.json</code> än — skapa den bredvid '
+                       'panelen (se <code>bookmarks.example.json</code>).</div>')
+    else:
+        status_html = (
+            f'<div class="settings-info">{len(sections)} sektion(er), '
+            f'{total} bokmärke(n) i <code>{html.escape(BOOKMARKS_FILE)}</code>.'
+            '</div>')
+    return f"""<!doctype html>
+<html lang="sv">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+{FAVICON_LINK}
+<title>Bokmärken — Inställningar</title><style>{PAGE_CSS}</style>
+</head>
+<body>
+<main>
+<div class="top-row">
+<div>
+<h1>Bokmärken</h1>
+<p class="sub">Sajter utanför tjänstelistan — egen innehållsfil (bookmarks.json), på/av och visning på huvudsidan.</p>
+</div>
+<span class="topbtns"><a class="btn top" href="/settings">← Inställningar</a><a class="btn top" href="/">← Panelen</a><a class="btn top" href="/bookmarks">🔖 Öppna bokmärken</a></span>
+</div>
+<label class="theme-item"><input type="checkbox" id="bookmarks-enabled"{enabled_checked}><span>Bokmärkesfunktionen på (av = inga bokmärkesytor på huvudsidan)</span></label>
+<div class="settings-row">
+<label for="bookmarks-nav">Visning på huvudsidan</label>
+<select id="bookmarks-nav">{nav_opts}</select>
+<span class="hint">Gäller bara när funktionen är på och det finns minst ett bokmärke (oavsett läge syns inget om listan är tom).</span>
+</div>
+<div class="theme-group">Fil &amp; status</div>
+{status_html}
+<p class="sub" style="margin-top:.6rem">Redigera <code>bookmarks.json</code> i valfri texteditor — sektionen har <code>title</code>, valfri <code>text</code> och <code>bookmarks</code> (name, url, valfri description/image). Exempel: <code>bookmarks.example.json</code>.</p>
+<div class="theme-actions">
+<button class="btn" id="save-settings">Spara</button>
+</div>
+<div class="theme-status" id="status"></div>
+</main>
+<script>{SETTINGS_BOOKMARKS_JS}</script>
+</body>
+</html>"""
+
+
+def render_bookmarks(mode="real"):
+    """Bokmärkessida: sektioner med text + kort; valfri bild (URL eller
+    fil i bookmarks-assets/) med initial som fallback."""
+    sections, err = load_bookmarks()
+    enabled = bookmarks_enabled()
+    page_title = header_label()
+    attrs = (' target="_blank" rel="noopener noreferrer"'
+             if new_tab_setting() else "")
+    parts = []
+    if not enabled:
+        parts.append('<div class="banner">Bokmärken är avstängda — slå på dem '
+                     'under <a href="/settings/bookmarks">Inställningar → '
+                     'Bokmärken</a>.</div>')
+    else:
+        if err:
+            parts.append(f'<div class="banner">⚠ {html.escape(err)}</div>')
+        has_any = any(s["bookmarks"] for s in sections)
+        if not has_any:
+            parts.append('<p class="sub">Inga bokmärken än — lägg till dem i '
+                         '<code>bookmarks.json</code> (se '
+                         '<code>bookmarks.example.json</code>) och uppdatera '
+                         'sidan.</p>')
+        for sec in sections:
+            cards = []
+            for bm in sec["bookmarks"]:
+                src = bookmark_image_src(bm["image"])
+                initial = (bm["name"][:1] or "?").upper()
+                if src:
+                    icon = ('<span class="bookmark-icon">'
+                            f'<img src="{html.escape(src)}" alt="" loading="lazy" '
+                            'referrerpolicy="no-referrer" '
+                            'onerror="this.style.display=\'none\';'
+                            'this.nextElementSibling.style.display=\'flex\'">'
+                            '<span class="bookmark-initial" style="display:none">'
+                            f'{html.escape(initial)}</span></span>')
+                else:
+                    icon = ('<span class="bookmark-icon">'
+                            f'<span class="bookmark-initial">'
+                            f'{html.escape(initial)}</span></span>')
+                desc = (f'<span class="bookmark-desc">'
+                        f'{html.escape(bm["description"])}</span>'
+                        if bm["description"] else "")
+                cards.append(
+                    f'<a class="bookmark-card" href="{html.escape(bm["url"])}"'
+                    f'{attrs}>{icon}<span class="bookmark-body">'
+                    f'<span class="bookmark-title">{html.escape(bm["name"])}</span>'
+                    f'{desc}</span></a>')
+            sec_text = (f'<p class="bookmark-section-text">'
+                        f'{html.escape(sec["text"])}</p>'
+                        if sec["text"] else "")
+            cards_html = (f'<div class="bookmark-grid">{"".join(cards)}</div>'
+                          if cards else "")
+            if cards or sec["text"] or not has_any:
+                parts.append(
+                    f'<section class="bookmark-section">'
+                    f'<div class="theme-group">{html.escape(sec["title"])}</div>'
+                    f'{sec_text}{cards_html}</section>')
+    toggle = bookmarks_toggle_btn(mode, "bookmarks")
+    tabs = bookmarks_tabs_html(mode, "bookmarks")
+    back = ('<a class="btn top" href="/">← Tjänster</a>' if not toggle else "")
+    top = (toggle + '<a class="btn top" href="/settings">⚙ Inställningar</a>'
+           + back)
+    return f"""<!doctype html>
+<html lang="sv">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+{FAVICON_LINK}
+<title>Bokmärken — {html.escape(page_title)}</title><style>{PAGE_CSS}</style>
+</head>
+<body>
+<main>
+<div class="top-row">
+<div>
+<h1>{html.escape(page_title)}</h1>
+<p class="sub">Bokmärken — sektioner och sajter utanför tjänstelistan. Redigeras i <code>bookmarks.json</code>.</p>
+</div>
+<span class="topbtns">{top}</span>
+</div>
+{tabs}
+{''.join(parts)}
+</main>
+</body>
+</html>"""
 # cache för prober (sidan + /api/status delar 5 s)
 _probe_cache = {"ts": 0.0, "entries": None, "error": None}
 # Insamlingsspärr — se cached_entries(): förhindrar att en prob som
@@ -3147,10 +3470,49 @@ class Handler(BaseHTTPRequestHandler):
             entries, _ = cached_entries()
             self._json(history_summary(entries))
             return
+        if self.path == "/bookmarks":
+            mode = self.view_mode()
+            if mode != "real":
+                body = render_notice(
+                    "Bokmärken finns bara i riktig visning.").encode("utf-8")
+            else:
+                body = render_bookmarks(mode).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Cache-Control", "no-cache")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        if self.path.startswith("/bookmarks/asset/"):
+            name = unquote(self.path[len("/bookmarks/asset/"):])
+            if (not name or "/" in name or "\\" in name
+                    or name in (".", "..") or name.startswith(".")):
+                self.send_response(404)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            asset_path = os.path.join(BOOKMARKS_ASSETS_DIR, name)
+            try:
+                with open(asset_path, "rb") as f:
+                    body = f.read()
+            except OSError:
+                self.send_response(404)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            ctype = mimetypes.guess_type(name)[0] or "application/octet-stream"
+            self.send_response(200)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Cache-Control", "public, max-age=3600")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
         if self.path in ("/theme", "/settings", "/settings/display",
                          "/settings/server", "/settings/security",
                          "/settings/advanced", "/settings/system",
-                         "/settings/header"):
+                         "/settings/header", "/settings/bookmarks"):
             # Inställningar (hubb + undersidor) och Teman — riktig visning
             mode = self.view_mode()
             if self.path == "/settings/system":
@@ -3178,6 +3540,8 @@ class Handler(BaseHTTPRequestHandler):
                 body = render_settings_advanced().encode("utf-8")
             elif self.path == "/settings/header":
                 body = render_settings_header().encode("utf-8")
+            elif self.path == "/settings/bookmarks":
+                body = render_settings_bookmarks().encode("utf-8")
             else:
                 body = render_settings().encode("utf-8")
             self.send_response(200)
@@ -3517,7 +3881,8 @@ class Handler(BaseHTTPRequestHandler):
                        "show_date", "open_new_tab", "registry_file",
                        "state_dir", "opencode_state", "token",
                        "header_name", "header_mode",
-                       "header_keep_prefix"}
+                       "header_keep_prefix", "bookmarks_enabled",
+                       "bookmarks_nav"}
             if not req or not any(k in allowed for k in req):
                 raise ValueError("inga inställningar att spara")
             updates = {}
@@ -3609,6 +3974,17 @@ class Handler(BaseHTTPRequestHandler):
                 if not isinstance(hk, bool):
                     raise ValueError("header_keep_prefix måste vara bool")
                 updates["header_keep_prefix"] = hk
+            if "bookmarks_enabled" in req:
+                be = req["bookmarks_enabled"]
+                if not isinstance(be, bool):
+                    raise ValueError("bookmarks_enabled måste vara bool")
+                updates["bookmarks_enabled"] = be
+            if "bookmarks_nav" in req:
+                bn = req["bookmarks_nav"]
+                if bn not in BOOKMARKS_NAV_MODES:
+                    raise ValueError("bookmarks_nav måste vara en av: "
+                                     + ", ".join(BOOKMARKS_NAV_MODES))
+                updates["bookmarks_nav"] = bn
         except Exception as e:
             self._json({"ok": False, "detail": f"felaktig begäran: {e}"},
                        code=400)
@@ -3633,6 +4009,14 @@ class Handler(BaseHTTPRequestHandler):
             if "show_date" in updates:
                 themes["show_date"] = updates["show_date"]
             data["themes"] = themes
+            bcfg = (data.get("bookmarks")
+                    if isinstance(data.get("bookmarks"), dict) else {})
+            if "bookmarks_enabled" in updates:
+                bcfg["enabled"] = updates["bookmarks_enabled"]
+            if "bookmarks_nav" in updates:
+                bcfg["nav"] = updates["bookmarks_nav"]
+            if bcfg:
+                data["bookmarks"] = bcfg
             for key in ("exposure", "hostname", "lan_ip", "open_new_tab",
                         "local_port", "registry_file", "state_dir",
                         "opencode_state", "token", "header_name",
@@ -3688,6 +4072,14 @@ class Handler(BaseHTTPRequestHandler):
             CFG["header_mode"] = updates["header_mode"]
         if "header_keep_prefix" in updates:
             CFG["header_keep_prefix"] = updates["header_keep_prefix"]
+        bcfg = (CFG.get("bookmarks")
+                if isinstance(CFG.get("bookmarks"), dict) else {})
+        if "bookmarks_enabled" in updates:
+            bcfg["enabled"] = updates["bookmarks_enabled"]
+            CFG["bookmarks"] = bcfg
+        if "bookmarks_nav" in updates:
+            bcfg["nav"] = updates["bookmarks_nav"]
+            CFG["bookmarks"] = bcfg
         _host_cache["ts"] = 0.0
         _host_cache["host"] = ""
         _tsip_cache["ip"] = None
@@ -3766,9 +4158,19 @@ def run_self_test():
                         "desc": "Isolerad självtestbackend"}},
                     "direct": {}, "self_ports": [443, 4430],
                 }, f)
+            bk_path = os.path.join(tmp, "bookmarks.json")
+            with open(bk_path, "w", encoding="utf-8") as f:
+                json.dump({"sections": [{
+                    "title": "Self-test-sektion",
+                    "text": "Självtesttext",
+                    "bookmarks": [{
+                        "name": "Exempel",
+                        "url": "https://example.com/",
+                        "description": "Exempelbokmärke"}]}]}, f)
             env = dict(os.environ,
                        TAILNET_INDEX_CONFIG=cfg_path,
-                       TAILNET_INDEX_REGISTRY=reg_path)
+                       TAILNET_INDEX_REGISTRY=reg_path,
+                       TAILNET_INDEX_BOOKMARKS=bk_path)
             proc = subprocess.Popen(
                 [sys.executable, os.path.abspath(__file__), "0"],
                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
@@ -3811,6 +4213,7 @@ def run_self_test():
                       and 'href="/settings"' in text
                       and "Self-test" in text
                       and "@media (max-width: 40rem)" in text
+                      and "Visa bokmärken" in text
                       and 'href="/favicon.svg"' in text
                       and 'href="/favicon.ico"' in text)
                 check("GET / (panel + mobil-CSS + favicon)", ok,
@@ -3828,6 +4231,7 @@ def run_self_test():
                       and 'href="/settings/advanced"' in text
                       and 'href="/settings/header"' in text
                       and 'href="/settings/system"' in text
+                      and 'href="/settings/bookmarks"' in text
                       and "config.json" in text
                       and 'id="exposure"' not in text)
                 check("GET /settings (hubb)", ok, f"status {status}")
@@ -3900,6 +4304,30 @@ def run_self_test():
                       f"status {status}")
             except Exception as e:
                 check("GET /settings/system (systeminfo)", False, str(e))
+            try:
+                status, _ct, body = fetch(base + "/settings/bookmarks")
+                text = body.decode("utf-8", "replace")
+                ok = (status == 200 and "<h1>Bokmärken</h1>" in text
+                      and 'id="bookmarks-enabled"' in text
+                      and 'id="bookmarks-nav"' in text
+                      and 'href="/bookmarks"' in text
+                      and 'id="save-settings"' in text)
+                check("GET /settings/bookmarks (bokmärken)", ok,
+                      f"status {status}")
+            except Exception as e:
+                check("GET /settings/bookmarks (bokmärken)", False, str(e))
+            try:
+                status, _ct, body = fetch(base + "/bookmarks")
+                text = body.decode("utf-8", "replace")
+                ok = (status == 200 and "Self-test-sektion" in text
+                      and "Självtesttext" in text
+                      and "Exempel" in text
+                      and 'href="https://example.com/"' in text
+                      and "Visa tjänster" in text)
+                check("GET /bookmarks (sektioner + kort)", ok,
+                      f"status {status}")
+            except Exception as e:
+                check("GET /bookmarks (sektioner + kort)", False, str(e))
             try:
                 status, _ct, body = fetch(base + "/theme")
                 text = body.decode("utf-8", "replace")

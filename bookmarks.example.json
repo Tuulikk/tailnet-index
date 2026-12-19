@@ -1,0 +1,17 @@
+{
+  "_kommentar": "Kopiera till bookmarks.json (bredvid panelen) och redigera fritt. Varje sektion har title, valfri text och bookmarks. Varje bokmärke: name, url (http/https), valfri description, valfri image (http(s)-URL eller filnamn i bookmarks-assets/ bredvid filen). Saknad bild ger en initial-platta.",
+  "sections": [
+    {
+      "title": "Vardag",
+      "text": "Sajter jag öppnar ofta",
+      "bookmarks": [
+        {
+          "name": "Exempel",
+          "url": "https://example.com/",
+          "description": "Kort beskrivning",
+          "image": "exempel.png"
+        }
+      ]
+    }
+  ]
+}
