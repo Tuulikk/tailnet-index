@@ -43,7 +43,8 @@ def boot(tmp, exposure="tailscale", token="", registry=None):
     Returnerar (modul, server, port)."""
     os.makedirs(tmp, exist_ok=True)
     cfg = {"exposure": exposure, "hostname": HOSTNAME, "token": token,
-           "state_dir": os.path.join(tmp, "state")}
+           "state_dir": os.path.join(tmp, "state"),
+           "opencode_state": os.path.join(tmp, "opencode-service.json")}
     with open(os.path.join(tmp, "config.json"), "w", encoding="utf-8") as f:
         json.dump(cfg, f)
     os.environ["TAILNET_INDEX_CONFIG"] = os.path.join(tmp, "config.json")
@@ -729,6 +730,77 @@ class TestBookmarks(Base):
                           payload={"filename": "x.json", "content": "{trasig",
                                    "action": "preview"})
         self.assertEqual(code, 400)
+
+
+class TestOpenCodeStatus(Base):
+    """OpenCode-status: källsynlighet, port-fallback och lokal/Tailscale."""
+
+    def test_state_source_reports_reasons(self):
+        mod, port = self.boot()
+        # saknad fil
+        state, status, path = mod.opencode_state_source(
+            os.path.join(self.tmp, "saknas.json"))
+        self.assertIsNone(state)
+        self.assertEqual(status, "saknas")
+        self.assertTrue(path.endswith("saknas.json"))
+        # giltig state med levande pid
+        path = os.path.join(self.tmp, "service.json")
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump({"url": f"http://127.0.0.1:{port}",
+                       "pid": os.getpid()}, f)
+        state, status, _ = mod.opencode_state_source(path)
+        self.assertEqual(status, "ok")
+        self.assertEqual(state, (f"http://127.0.0.1:{port}", port))
+        # ogiltig JSON
+        with open(path, "w", encoding="utf-8") as f:
+            f.write("{trasig")
+        state, status, _ = mod.opencode_state_source(path)
+        self.assertIsNone(state)
+        self.assertEqual(status, "ogiltig-json")
+
+    def test_url_state_port_fallback_and_routes(self):
+        mod, port = self.boot()
+        backend_port = port + 17
+        class _OK(BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_response(200)
+                self.end_headers()
+            def log_message(self, *a):
+                pass
+        srv = QuietServer(("127.0.0.1", backend_port), _OK)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.shutdown)
+        self.addCleanup(srv.server_close)
+        reg = {
+            "registry": {},
+            "direct": {"opencode": {
+                "name": "OpenCode", "kind": "Agent-miljö",
+                "desc": "Test-OpenCode",
+                "url_state": os.path.join(self.tmp, "saknas.json"),
+                "port": backend_port}},
+            "self_ports": [443, 4430],
+        }
+        with open(os.path.join(self.tmp, "registry.json"), "w",
+                  encoding="utf-8") as f:
+            json.dump(reg, f, ensure_ascii=False)
+        mod.reload_registry()
+        mod.serve_ports = lambda: [backend_port]
+        entries, _ = mod.collect_entries()
+        self.assertEqual([e["id"] for e in entries], ["opencode"])
+        entry = entries[0]
+        self.assertEqual(entry["port"], backend_port)
+        self.assertIn("port-fallback", entry["state_status"])
+        self.assertTrue(entry["alive"])
+        self.assertEqual(entry["routes"][0]["label"], "Lokal")
+        self.assertTrue(entry["routes"][0]["ok"])
+        self.assertIn("Lokal: uppe", entry["probe_detail"])
+        self.assertIn("Tailscale:", entry["probe_detail"])
+        self.assertIn("Lokal", [row[0] for row in entry["info"]])
+        self.assertIn("Tailscale", [row[0] for row in entry["info"]])
+        _, page = self.get(port, "/settings/system")
+        self.assertIn("OpenCode", page)
+        self.assertIn("State-fil (panelen letar här)", page)
+        self.assertIn("State-status", page)
 
 
 class TestThemeHTTP(Base):

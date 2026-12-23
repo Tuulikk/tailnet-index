@@ -329,25 +329,42 @@ def serve_ports():
     return [p for p in ports if p not in SELF_PORTS]
 
 
-def opencode_state(state_path=None):
-    """Service-state från en state-fil: (url, port) eller None.
+def opencode_state_source(state_path=None):
+    """Läs OpenCode service-state och rapportera varför det misslyckades.
 
-    Postens egen url_state vinner; annars config.json:s opencode_state.
-    Död pid i filen ⇒ None (tjänsten är inte igång)."""
+    Returnerar (state, status, path) där state är (url, port) eller None.
+    Status är ett maskinläsbart skäl: ok, saknas, oläsbar, ogiltig-json,
+    död-pid eller saknar-url. Det gör att panelen kan visa källan, inte bara
+    en tom 'nere'-status."""
     path = _abspath(state_path) if state_path else OPENCODE_STATE
+    state, status = None, "ok"
     try:
         with open(path, encoding="utf-8") as f:
             data = json.load(f)
         url = data.get("url")
         pid = data.get("pid")
+        parsed = urlparse(url) if url else None
+        port = parsed.port if parsed else None
         if pid and not os.path.exists(f"/proc/{pid}"):
-            return None
-        if not url:
-            return None
-        parsed = urlparse(url)
-        return url, parsed.port
+            status = "död-pid"
+        elif not url:
+            status = "saknar-url"
+        else:
+            state = (url, port)
+    except FileNotFoundError:
+        status = "saknas"
+    except PermissionError:
+        status = "oläsbar"
+    except json.JSONDecodeError as e:
+        status = "ogiltig-json"
     except Exception:
-        return None
+        status = "oläsbar"
+    return state, status, path
+
+
+def opencode_state(state_path=None):
+    """Service-URL/port från OpenCode state-filen, eller None."""
+    return opencode_state_source(state_path)[0]
 
 
 def opencode_url(state_path=None):
@@ -448,16 +465,25 @@ def collect_entries(force=False):
     entries = []
     # url_state-poster (t.ex. OpenCode) läses en gång: porten ägs av posten
     # och ska inte också dyka upp som en okänd serve-post.
-    direct_states, state_ports = {}, set()
+    direct_states, state_sources, state_ports = {}, {}, set()
+    fallback_ports = set()
     for did, conf in DIRECT.items():
         if conf.get("url_state"):
-            state = opencode_state(conf.get("url_state"))
+            state, state_status, state_path = opencode_state_source(
+                conf.get("url_state"))
             direct_states[did] = state
+            state_sources[did] = {
+                "path": state_path,
+                "status": state_status,
+                "fallback_port": conf.get("port"),
+            }
             if state and state[1]:
                 state_ports.add(state[1])
+            elif conf.get("port"):
+                fallback_ports.add(int(conf["port"]))
 
     for port in sorted(set(live) | {int(k) for k in REGISTRY if k.isdigit()}):
-        if port in state_ports:
+        if port in state_ports or port in fallback_ports:
             continue
         pid = str(port)
         conf = REGISTRY.get(pid)
@@ -495,10 +521,18 @@ def collect_entries(force=False):
             "note": conf.get("note"),
         }
         if conf.get("url_state"):
-            # URL live från state-fil (OpenCode); porten bygger både
-            # Tailscale- och Local-URL:en. Explicit url vinner alltid.
+            # URL live från state-fil (OpenCode). Om state-filen saknas/
+            # oläsbar för panelanvändaren kan registret ha en port-fallback.
+            source = state_sources.get(did, {})
             state = direct_states.get(did)
             url, port = state if state else (None, None)
+            state_status = source.get("status", "saknas")
+            fallback_port = conf.get("port")
+            if not state and fallback_port:
+                port = int(fallback_port)
+                url = f"http://127.0.0.1:{port}/"
+                state = (url, port)
+                state_status += " + port-fallback"
             served = bool(port and port in live)
             entry["port"] = port
             entry["served"] = served
@@ -506,7 +540,10 @@ def collect_entries(force=False):
                                  if url else (None, []))
             entry["url"] = primary
             entry["urls"] = variants
-            entry["info_url_source"] = conf["url_state"]
+            entry["state_source"] = source.get("path") or conf.get("url_state")
+            entry["state_status"] = state_status
+            entry["port_fallback"] = bool(not direct_states.get(did) and fallback_port)
+            entry["info_url_source"] = entry["state_source"]
             if url:
                 parsed = urlparse(url)
                 scheme = parsed.scheme or "http"
@@ -534,6 +571,41 @@ def collect_entries(force=False):
     for entry, (alive, detail) in results:
         entry["alive"] = alive
         entry["probe_detail"] = detail
+
+    # OpenCode och andra url_state-poster kan nås både lokalt och via
+    # Tailscale. Panelen ska inte visa enbart rött/grönt när en väg är nere:
+    # lokal är sanningen om processen, Tailscale rapporteras separat.
+    for entry in entries:
+        if not entry.get("state_source") or not entry.get("port"):
+            continue
+        port = entry["port"]
+        local_ok = probe_url("127.0.0.1", port, "/", timeout=1.5)
+        routes = [{
+            "label": "Lokal",
+            "url": f"http://127.0.0.1:{port}/",
+            "ok": local_ok,
+        }]
+        ts_host = CFG.get("hostname") or current_host()
+        ts_ok = None
+        ts_url = None
+        if ts_host and ts_host != "localhost":
+            ts_url = f"https://{ts_host}:{port}/"
+            ts_ok = probe_url(ts_host, port, "/", timeout=2.0, scheme="https")
+        routes.append({
+            "label": "Tailscale",
+            "url": ts_url,
+            "ok": ts_ok,
+        })
+        entry["routes"] = routes
+        entry["alive"] = local_ok or any(r["ok"] is True for r in routes)
+        local_txt = "uppe" if local_ok else "nere"
+        ts_txt = ("uppe" if ts_ok else
+                  ("nere" if ts_ok is False else "okänd"))
+        entry["probe_detail"] = f"Lokal: {local_txt} · Tailscale: {ts_txt}"
+        entry["route_state"] = f"Lokal {local_txt} · Tailscale {ts_txt}"
+        if isinstance(entry.get("info"), list):
+            entry["info"].append(("Lokal", f"http://127.0.0.1:{port}/ — {local_txt}"))
+            entry["info"].append(("Tailscale", f"{ts_url or 'okänd'} — {ts_txt}"))
 
     # Händelsespår: övergångar panelen inte orsakade loggas som "mätt"
     # (panelåtgärder loggas redan i /api/action — dedupfönstret 90 s).
@@ -631,6 +703,21 @@ def _add_controls(entry, conf, port):
         if entry.get("info_url_source"):
             info.append(("URL-källa",
                          f"läs live: {entry['info_url_source']}"))
+        if entry.get("state_status"):
+            status_labels = {
+                "ok": "läst OK",
+                "saknas": "fil saknas",
+                "oläsbar": "fil oläsbar",
+                "ogiltig-json": "ogiltig JSON",
+                "död-pid": "pid i filen är död",
+                "saknar-url": "url saknas i filen",
+                "port-fallback": "saknas/oläsbar — port-fallback används",
+            }
+            detail = status_labels.get(entry["state_status"],
+                                       entry["state_status"])
+            if entry.get("port_fallback"):
+                detail += " + port-fallback"
+            info.append(("State-status", detail))
     entry["has_log"] = (bool(conf.get("unit") or conf.get("start"))
                         and not conf.get("no_log"))
     entry["info"] = info
@@ -2373,6 +2460,11 @@ def collect_system_info():
     add("Panel", "Exponering", CFG.get("exposure", "tailscale"), False)
     add("Panel", "Lokal port", str(CFG.get("local_port", 4430)), True)
     add("Panel", "Config-fil", CONFIG_FILE, True)
+    oc_state, oc_status, oc_path = opencode_state_source()
+    add("OpenCode", "State-fil (panelen letar här)", oc_path, True)
+    add("OpenCode", "State-status", oc_status, False)
+    add("OpenCode", "OpenCode-URL", oc_state[0] if oc_state else "—", True)
+    add("OpenCode", "OpenCode-lokal port", oc_state[1] if oc_state else "—", True)
     return rows
 def active_themes(d, disabled):
     """Teman aktiva datum d som inte är inaktiverade."""
@@ -2464,6 +2556,8 @@ def state_line(entry):
         state += " · " + entry["uptime"]
     elif entry.get("down_since"):
         state += " · sedan " + entry["down_since"]
+    if entry.get("route_state"):
+        state += " · " + entry["route_state"]
     return state
 
 

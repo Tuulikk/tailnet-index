@@ -79,6 +79,9 @@ Roten på din domän blir ett index — inte någon enskild apps sida.
 - **Webbläsarikon** — `favicon.svg`/`favicon.ico` (svans till vänster +
   fyra punktnoder till höger), serveras på `/favicon.svg` och
   `/favicon.ico` och länkas i alla HTML-vyer (även login/notice).
+- **OpenCode-status med vägar** — `url_state`-poster kan ha `port` som
+  fallback om state-filen inte kan läsas av panelanvändaren. Panelen probar
+  lokal och Tailscale separat och visar t.ex. "Lokal uppe · Tailscale nere".
 - **Setup & diagnos** (`/setup`) — självdiagnos av driftkraven med
   grön/röd + fix-knappar för det som går på användarnivå. Kommandona
   bakom knapparna är synliga i knapptiteln.
@@ -272,7 +275,7 @@ Alla nycklar är valfria (defaults tillämpas).
 | `hostname` | `""` | externt hostname; tomt = härleds ur serve-status (tailscale-läget) eller `localhost` |
 | `local_port` | `4430` | panelens egen lyssnarport |
 | `state_dir` | `~/.local/state/tailnet-index` | händelser, loggar och state |
-| `opencode_state` | `~/.local/state/opencode/service.json` | default state-fil för poster med `url_state` |
+| `opencode_state` | `~/.local/state/opencode/service.json` | default state-fil för poster med `url_state`; `~` expanderas som panelanvändaren — använd absolut sökväg om filen ligger hos annan användare |
 | `lan_ip` | `""` | LAN-IP för `lan`-backenden; tomt = auto-detekterad |
 | `token` | `""` | valfri token — se säkerhetsmodell |
 | `registry_file` | `registry.json` | sökväg till registret; relativ = bredvid panelen |

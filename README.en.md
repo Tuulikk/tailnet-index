@@ -80,6 +80,10 @@ The root of your domain becomes an index — not some single app's page.
 - **Browser icon** — `favicon.svg`/`favicon.ico` (tail on the left + four
   dot nodes on the right), served at `/favicon.svg` and `/favicon.ico`
   and linked in every HTML view (including login/notice).
+- **OpenCode status with routes** — `url_state` entries can have `port`
+  as a fallback if the panel user cannot read the state file. The panel
+  probes local and Tailscale separately and shows e.g. "Lokal uppe ·
+  Tailscale nere".
 - **Setup & diagnostics** (`/setup`) — self-diagnosis of the drift
   requirements with green/red + fix buttons for what works at user level.
   The commands behind the buttons are visible in the button title.
@@ -272,7 +276,7 @@ All keys are optional (defaults apply).
 | `hostname` | `""` | external hostname; empty = derived from serve status (tailscale mode) or `localhost` |
 | `local_port` | `4430` | the panel's own listen port |
 | `state_dir` | `~/.local/state/tailnet-index` | events, logs and state |
-| `opencode_state` | `~/.local/state/opencode/service.json` | default state file for entries with `url_state` |
+| `opencode_state` | `~/.local/state/opencode/service.json` | default state file for entries with `url_state`; `~` expands as the panel user — use an absolute path if the file belongs to another user |
 | `lan_ip` | `""` | LAN IP for the `lan` backend; empty = auto-detected |
 | `token` | `""` | optional token — see security model |
 | `registry_file` | `registry.json` | path to the registry; relative = next to the panel |

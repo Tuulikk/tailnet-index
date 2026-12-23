@@ -32,7 +32,8 @@
       "kind": "Agent-miljö",
       "desc": "URL läses live ur en state-fil (porten väljs dynamiskt)",
       "url_state": "~/dev/min-tjanst/state.json",
-      "note": "State-filen måste ha 'url' och 'pid'; död pid → posten visas nere."
+      "port": 8201,
+      "note": "State-filen måste ha 'url' och 'pid'; död pid → posten visas nere. Om panelanvändaren inte kan läsa filen kan 'port' sättas som fallback."
     }
   },
   "self_ports": [443, 4430]
