@@ -1436,6 +1436,9 @@ footer { margin-top: 2rem; color: #737a90; font-size: 0.75rem; }
   .sysinfo tr:last-child { border-bottom: none; }
   .sysinfo td { display: block; width: auto; padding: 0.1rem 0; }
   .sysinfo td.k { white-space: normal; border-bottom: none; }
+  body.editing li .grip { min-width: 2.25rem; min-height: 2.25rem;
+    align-items: center; justify-content: center; border-radius: 6px;
+    margin-right: 0.25rem; background: #242836; }
 }
 @media (min-width: 56rem) {
   main { max-width: 74rem; }
@@ -1448,7 +1451,9 @@ footer { margin-top: 2rem; color: #737a90; font-size: 0.75rem; }
 .overlay.hidden { display: none; }
 .topbtns.hidden { display: none; }
 li .grip { display: none; }
-body.editing li[data-id] { cursor: grab; user-select: none; -moz-user-select: none; }
+body.editing li[data-id] { cursor: grab; user-select: none;
+  -moz-user-select: none; }
+body.editing li .grip { touch-action: none; }
 body.editing li[data-id]:active { cursor: grabbing; }
 body.editing li[data-id] .btn { visibility: hidden; }
 body.editing li[data-id] a { pointer-events: none; }
@@ -1810,30 +1815,49 @@ function setEditMode(on) {
 }
 if (orderBtn) orderBtn.addEventListener('click', () => setEditMode(true));
 
-ul.addEventListener('mousedown', e => {
-  if (!editMode) return;
-  const li = e.target.closest('li[data-id]');
-  if (!li) return;
-  // preventDefault stoppar text-selektion → ingen text-drag → ingen sökning.
-  e.preventDefault();
-  dragEl = li;
-  li.classList.add('dragging');
-});
+let activePointerId = null;
 
-document.addEventListener('mousemove', e => {
-  if (!editMode || !dragEl) return;
-  e.preventDefault();
+function reorderForPointerY(li, clientY) {
   const els = [...ul.querySelectorAll('li[data-id]:not(.dragging)')];
   const after = els.find(el =>
-    el.getBoundingClientRect().top + el.offsetHeight / 2 > e.clientY);
-  if (after) ul.insertBefore(dragEl, after);
-  else ul.appendChild(dragEl);
+    el.getBoundingClientRect().top + el.offsetHeight / 2 > clientY);
+  if (after) ul.insertBefore(li, after);
+  else ul.appendChild(li);
+}
+
+ul.addEventListener('pointerdown', e => {
+  if (!editMode || !e.isPrimary) return;
+  if (e.pointerType === 'mouse' && e.button !== 0) return;
+  const li = e.target.closest('li[data-id]');
+  if (!li) return;
+  // Touch drar från greppet (⠿); annars ska fingerdra fortfarande skrolla.
+  const grip = e.target.closest('.grip');
+  if (e.pointerType === 'touch' && !grip) return;
+  // preventDefault + touch-action:none i redigeringsläge: touch får inte
+  // tolkas som scroll, och compatibility-mouse-events undviks.
+  e.preventDefault();
+  if (activePointerId !== null) return;
+  activePointerId = e.pointerId;
+  dragEl = li;
+  li.classList.add('dragging');
+  try { li.setPointerCapture(e.pointerId); } catch {}
 });
 
-document.addEventListener('mouseup', () => {
+ul.addEventListener('pointermove', e => {
+  if (!editMode || !dragEl || e.pointerId !== activePointerId) return;
+  e.preventDefault();
+  reorderForPointerY(dragEl, e.clientY);
+});
+
+function endOrderDrag(e) {
+  if (e && e.pointerId !== activePointerId) return;
   if (dragEl) dragEl.classList.remove('dragging');
   dragEl = null;
-});
+  activePointerId = null;
+}
+
+document.addEventListener('pointerup', endOrderDrag);
+document.addEventListener('pointercancel', endOrderDrag);
 
 ul.addEventListener('click', e => { if (editMode) e.preventDefault(); }, true);
 

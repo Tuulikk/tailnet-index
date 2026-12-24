@@ -132,7 +132,8 @@ hub with the cards **Teman** (`/theme`), **Visning & länkar`
 in the web UI. Forms save via `/api/settings`.
 
 **Tool row.** ⧉ Copy list (as text), 📊 History (7 days of availability
-+ events with source labeling), ⇅ Order (drag up/down, saved), 👁 View
++ events with source labeling), ⇅ Order (drag up/down with mouse or
+  touch/grip, saved), 👁 View
 (switch mode).
 
 ![The theme page — seasons, special days and date chip](docs/screenshots/03-theme.png)

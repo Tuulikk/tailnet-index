@@ -1441,6 +1441,42 @@ class TestMobileLayout(unittest.TestCase):
         self.assertIn("overflow-wrap: anywhere;", mobile)
         self.assertIn(".theme-actions .btn { width: auto;", css)
         self.assertLess(idx, css.index("@media (min-width: 56rem)"))
+class TestOrderTouchSupport(unittest.TestCase):
+    """Dra-ordning ska fungera med touch (Android/Firefox/Vivaldi), inte bara
+    mus-events på desktop: Pointer Events + capture + touch-action none."""
+
+    @classmethod
+    def setUpClass(cls):
+        tmp = tempfile.mkdtemp(prefix="ordertouch-")
+        cfg = os.path.join(tmp, "config.json")
+        with open(cfg, "w", encoding="utf-8") as f:
+            json.dump({"exposure": "local"}, f)
+        os.environ["TAILNET_INDEX_CONFIG"] = cfg
+        spec = importlib.util.spec_from_file_location("ordertouch", PANEL)
+        cls.mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cls.mod)
+        cls.addClassCleanup(shutil.rmtree, tmp, True)
+
+    def test_drag_uses_pointer_events_and_touch_lock(self):
+        css = self.mod.PAGE_CSS
+        js = self.mod.PAGE_JS
+        self.assertIn("body.editing li[data-id] { cursor: grab; "
+                      "user-select: none;", css)
+        self.assertIn("body.editing li .grip { touch-action: none;", css)
+        self.assertIn("body.editing li .grip { min-width: 2.25rem;", css)
+        self.assertIn("addEventListener('pointerdown'", js)
+        self.assertIn("addEventListener('pointermove'", js)
+        self.assertIn("addEventListener('pointerup'", js)
+        self.assertIn("addEventListener('pointercancel'", js)
+        self.assertIn("setPointerCapture(e.pointerId)", js)
+        self.assertIn("activePointerId", js)
+        self.assertIn("e.pointerType === 'touch' && !grip", js)
+        # gamla mus-events ska inte finnas kvar som parallell dragningsväg
+        self.assertNotIn("addEventListener('mousedown'", js)
+        self.assertNotIn("addEventListener('mousemove'", js)
+        self.assertNotIn("addEventListener('mouseup'", js)
+
+
 
 
 class TestBuiltinSelfTest(unittest.TestCase):

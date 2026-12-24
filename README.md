@@ -134,7 +134,7 @@ bara här, inte i sidhuvudet), plus `/setup`. Formulären sparas via
 `/api/settings` (partiella uppdateringar).
 
 **Verktygsrad.** ⧉ Kopiera lista (som text), 📊 Historik (7 dagars
-tillgänglighet + händelser med källmärkning), ⇅ Ordning (dra upp/ner,
+tillgänglighet + händelser med källmärkning), ⇅ Ordning (dra upp/ner med mus eller touch/greppet,
 sparas), 👁 Visning (växla läge).
 
 ![Temasidan — årstider, särdagar och datumchip](docs/screenshots/03-theme.png)
